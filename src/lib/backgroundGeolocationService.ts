@@ -1,8 +1,26 @@
 import { registerPlugin, Capacitor } from '@capacitor/core';
-import type { BackgroundGeolocationPlugin, Location } from '@capacitor-community/background-geolocation';
-import { startForegroundTrackingNotification, stopForegroundTrackingNotification } from './pushNotifications';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import type {
+  BackgroundGeolocationPlugin,
+  Location,
+  CallbackError,
+} from '@capacitor-community/background-geolocation';
+import { stopForegroundTrackingNotification } from './pushNotifications';
 
 const BackgroundGeolocation = registerPlugin<BackgroundGeolocationPlugin>('BackgroundGeolocation');
+
+/**
+ * Perfil equilibrado de precisão e economia de bateria:
+ * - Filtro nativo de 20m no sistema operacional (Android/iOS)
+ * - Filtra ruídos de baixa precisão (> 120m) após o primeiro fix válido
+ * - Detecta estado estacionário após 90s sem deslocamento significativo
+ */
+const BALANCED_DISTANCE_FILTER_METERS = 20;
+const MAX_ACCEPTABLE_ACCURACY_METERS = 120;
+const STATIONARY_THRESHOLD_MS = 90_000;
+const MOVING_SPEED_THRESHOLD_MPS = 1.0; // ~3.6 km/h
+
+export type MotionState = 'moving' | 'stationary';
 
 export interface GeoPoint {
   latitude: number;
@@ -11,289 +29,403 @@ export interface GeoPoint {
   speed: number | null;
   bearing: number | null;
   altitude: number | null;
-  time?: number | null;
+  time: number;
+  simulated: boolean;
+  motionState: MotionState;
+}
+
+export type TrackingMode =
+  | 'native_os_background'
+  | 'web_lightweight'
+  | 'inactive';
+
+export interface TrackingStatusSnapshot {
+  isRunning: boolean;
+  mode: TrackingMode;
+  motionState: MotionState;
+  isNativePlatform: boolean;
+  permissionState: 'granted' | 'prompt' | 'denied' | 'unknown';
+  lastFixAt: number | null;
+  errorMessage: string | null;
 }
 
 export type LocationCallback = (point: GeoPoint) => void;
+export type StatusCallback = (status: TrackingStatusSnapshot) => void;
 
-/**
- * Âncora de Áudio Silencioso e MediaSession para manter o navegador acordado
- * mesmo com a tela do celular desligada ou aplicativo em segundo plano.
- */
-class BackgroundAudioKeepAlive {
-  private audio: HTMLAudioElement | null = null;
-  private isRunning: boolean = false;
-  private boundUserInteractionHandler: (() => void) | null = null;
-
-  public start() {
-    if (this.isRunning) return;
-    this.isRunning = true;
-
-    try {
-      // Pequeno áudio WAV silencioso codificado em base64 (1 segundo de silêncio)
-      const silentWavBase64 = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
-      const audio = new Audio(silentWavBase64);
-      audio.loop = true;
-      audio.volume = 0.01; // Quase inaudível, mas garante canal de áudio aberto no SO
-
-      const attemptPlay = () => {
-        audio.play().then(() => {
-          this.setupMediaSession();
-        }).catch((err) => {
-          console.warn('[AudioKeepAlive] Autoplay aguardando interação do usuário:', err?.message || err);
-        });
-      };
-
-      attemptPlay();
-
-      // Interação do usuário caso o navegador exija gesto para iniciar áudio
-      const onUserInteraction = () => {
-        if (this.isRunning && audio.paused) {
-          audio.play().then(() => this.setupMediaSession()).catch(() => {});
-        }
-      };
-      this.boundUserInteractionHandler = onUserInteraction;
-      window.addEventListener('click', onUserInteraction, { passive: true });
-      window.addEventListener('touchstart', onUserInteraction, { passive: true });
-
-      this.audio = audio;
-    } catch (err) {
-      console.warn('[AudioKeepAlive] Erro ao iniciar áudio de segundo plano:', err);
-    }
-  }
-
-  private setupMediaSession() {
-    if ('mediaSession' in navigator) {
-      try {
-        navigator.mediaSession.metadata = new MediaMetadata({
-          title: 'RS Piscinas',
-          artist: 'Serviço em execução',
-          album: 'Rastreamento em Tempo Real Ativo',
-          artwork: [
-            { src: '/Rs_Piscinas-removebg-preview.png', sizes: '96x96', type: 'image/png' },
-            { src: '/Rs_Piscinas-removebg-preview.png', sizes: '192x192', type: 'image/png' }
-          ]
-        });
-        navigator.mediaSession.playbackState = 'playing';
-
-        // Mantém a notificação ativa no Android mesmo que o usuário pressione botões de controle
-        navigator.mediaSession.setActionHandler('play', () => {
-          this.audio?.play();
-          navigator.mediaSession.playbackState = 'playing';
-        });
-        navigator.mediaSession.setActionHandler('pause', () => {
-          // Não pausa o áudio de serviço para não derrubar o GPS em segundo plano
-          this.audio?.play();
-          navigator.mediaSession.playbackState = 'playing';
-        });
-      } catch (e) {
-        console.warn('[AudioKeepAlive] Erro ao configurar MediaSession:', e);
-      }
-    }
-  }
-
-  public stop() {
-    this.isRunning = false;
-    if (this.boundUserInteractionHandler) {
-      window.removeEventListener('click', this.boundUserInteractionHandler);
-      window.removeEventListener('touchstart', this.boundUserInteractionHandler);
-      this.boundUserInteractionHandler = null;
-    }
-    if (this.audio) {
-      try {
-        this.audio.pause();
-        this.audio.src = '';
-      } catch {}
-      this.audio = null;
-    }
-    if ('mediaSession' in navigator) {
-      try {
-        navigator.mediaSession.playbackState = 'none';
-      } catch {}
-    }
-  }
+export function calculateDistanceMeters(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number
+): number {
+  const R = 6371e3;
+  const p1 = (lat1 * Math.PI) / 180;
+  const p2 = (lat2 * Math.PI) / 180;
+  const dp = ((lat2 - lat1) * Math.PI) / 180;
+  const dl = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dp / 2) * Math.sin(dp / 2) +
+    Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
 class NativeBackgroundGeolocationService {
   private watcherId: string | null = null;
   private webWatchId: number | null = null;
-  private wakeLock: any = null;
   private isRunning: boolean = false;
-  private lastCallbackTime: number = 0;
-  private audioKeepAlive = new BackgroundAudioKeepAlive();
-  private timerWorker: Worker | null = null;
+  private isStarting: boolean = false;
+  private activeCallback: LocationCallback | null = null;
+  private statusListeners: Set<StatusCallback> = new Set();
 
-  /**
-   * Inicia o monitoramento de GPS contínuo garantido com suporte a tela desligada
-   * e aplicativo em segundo plano tanto em navegadores/PWA quanto em APK nativo.
-   */
-  public async start(callback: LocationCallback): Promise<void> {
-    if (this.isRunning) return;
-    this.isRunning = true;
+  private lastAcceptedPoint: { lat: number; lng: number; time: number } | null = null;
+  private lastSignificantMoveAt: number = 0;
 
-    // 1. Ativa a âncora de áudio e MediaSession ("Serviço em execução")
-    this.audioKeepAlive.start();
+  private boundWebVisibilityHandler: (() => void) | null = null;
 
-    // 2. Execução nativa no Android / iOS via Capacitor (se for APK)
-    if (Capacitor.isNativePlatform()) {
-      try {
-        await startForegroundTrackingNotification();
+  private status: TrackingStatusSnapshot = {
+    isRunning: false,
+    mode: 'inactive',
+    motionState: 'stationary',
+    isNativePlatform: Capacitor.isNativePlatform(),
+    permissionState: 'unknown',
+    lastFixAt: null,
+    errorMessage: null,
+  };
 
-        this.watcherId = await BackgroundGeolocation.addWatcher(
-          {
-            backgroundTitle: 'RS Piscinas',
-            backgroundMessage: 'Serviço em execução',
-            requestPermissions: true,
-            stale: false,
-            distanceFilter: 10,
-          },
-          (position?: Location, error?: any) => {
-            if (error) {
-              console.warn('[NativeGeo] Notificação do watcher nativo:', error?.message || error);
-              return;
-            }
-            if (position) {
-              this.handleNewPoint(position, callback);
-            }
-          }
-        );
-        console.log(`[NativeGeo] Foreground Service nativo ativo. Watcher ID: ${this.watcherId}`);
-      } catch (nativeErr) {
-        console.warn('[NativeGeo] Falha ao acionar watcher nativo, utilizando fallback web:', nativeErr);
-      }
-    }
-
-    // 3. Fallback Web / PWA robusto (WakeLock)
-    if ('wakeLock' in navigator) {
-      try {
-        this.wakeLock = await (navigator as any).wakeLock.request('screen');
-        document.addEventListener('visibilitychange', async () => {
-          if (this.isRunning && document.visibilityState === 'visible' && 'wakeLock' in navigator) {
-            try {
-              this.wakeLock = await (navigator as any).wakeLock.request('screen');
-            } catch {}
-          }
-        });
-      } catch {}
-    }
-
-    // 4. Inicia Web Worker para ticks de segundo plano não bloqueados pelo navegador
-    try {
-      const workerBlob = new Blob([`
-        let timer = null;
-        self.onmessage = function(e) {
-          if (e.data === 'START') {
-            if (timer) clearInterval(timer);
-            timer = setInterval(function() {
-              self.postMessage('TICK');
-            }, 10000); // 10 segundos
-          } else if (e.data === 'STOP') {
-            if (timer) clearInterval(timer);
-            timer = null;
-          }
-        };
-      `], { type: 'application/javascript' });
-
-      const workerUrl = URL.createObjectURL(workerBlob);
-      const worker = new Worker(workerUrl);
-
-      worker.onmessage = () => {
-        if (!this.isRunning) return;
-        // Se já se passaram mais de 8 segundos desde o último fix de GPS, força uma leitura ativa
-        const now = Date.now();
-        if (now - this.lastCallbackTime >= 8000 && 'geolocation' in navigator) {
-          navigator.geolocation.getCurrentPosition(
-            (pos) => this.handleNewPoint(pos.coords, callback),
-            (err) => console.warn('[BackgroundWorker] Leitura periódica:', err?.message || err),
-            { enableHighAccuracy: true, timeout: 8000, maximumAge: 5000 }
-          );
-        }
-      };
-
-      worker.postMessage('START');
-      this.timerWorker = worker;
-    } catch (workerErr) {
-      console.warn('[BackgroundWorker] Não foi possível instanciar Worker de segundo plano:', workerErr);
-    }
-
-    // 5. WatchPosition contínuo padrão
-    if ('geolocation' in navigator) {
-      // Primeira coordenada imediata
-      navigator.geolocation.getCurrentPosition(
-        (pos) => this.handleNewPoint(pos.coords, callback),
-        (err) => console.warn('[WebGeo] Posição inicial:', err.message),
-        { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 }
-      );
-
-      this.webWatchId = navigator.geolocation.watchPosition(
-        (pos) => this.handleNewPoint(pos.coords, callback),
-        (err) => console.warn('[WebGeo] Watch error:', err.message),
-        { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 }
-      );
-    }
+  public getStatus(): TrackingStatusSnapshot {
+    return { ...this.status };
   }
 
-  private handleNewPoint(coords: any, callback: LocationCallback) {
-    const now = Date.now();
-    // Limite mínimo de 4 segundos entre disparos para não sobrecarregar
-    if (now - this.lastCallbackTime < 4000) {
-      return;
-    }
-    this.lastCallbackTime = now;
+  public subscribeStatus(listener: StatusCallback): () => void {
+    this.statusListeners.add(listener);
+    listener(this.getStatus());
+    return () => {
+      this.statusListeners.delete(listener);
+    };
+  }
 
-    callback({
-      latitude: coords.latitude,
-      longitude: coords.longitude,
-      accuracy: coords.accuracy,
-      speed: coords.speed ?? null,
-      bearing: coords.heading ?? coords.bearing ?? null,
-      altitude: coords.altitude ?? null,
-      time: coords.time ?? coords.timestamp ?? now,
+  private updateStatus(partial: Partial<TrackingStatusSnapshot>) {
+    const next: TrackingStatusSnapshot = {
+      ...this.status,
+      ...partial,
+    };
+
+    if (!next.isRunning) {
+      next.mode = 'inactive';
+    } else if (Capacitor.isNativePlatform() && this.watcherId) {
+      next.mode = 'native_os_background';
+    } else {
+      next.mode = 'web_lightweight';
+    }
+
+    this.status = next;
+    this.statusListeners.forEach((fn) => {
+      try {
+        fn(this.getStatus());
+      } catch {}
     });
   }
 
   /**
-   * Encerra todos os serviços de segundo plano, áudio e libera recursos
+   * No Android 13+, a permissão POST_NOTIFICATIONS é necessária para exibir
+   * a notificação obrigatória do Foreground Service do plugin nativo.
+   */
+  private async ensureNativeNotificationPermission(): Promise<void> {
+    if (!Capacitor.isNativePlatform()) return;
+    try {
+      const perm = await LocalNotifications.checkPermissions();
+      if (perm.display !== 'granted') {
+        await LocalNotifications.requestPermissions();
+      }
+    } catch (err) {
+      console.warn('[NativeGeo] Aviso ao verificar permissão de notificação Android:', err);
+    }
+  }
+
+  private async checkWebGeolocationPermission(): Promise<void> {
+    if (Capacitor.isNativePlatform() || !('permissions' in navigator) || !navigator.permissions?.query) {
+      return;
+    }
+    try {
+      const perm = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
+      this.updateStatus({ permissionState: perm.state });
+      perm.onchange = () => {
+        this.updateStatus({ permissionState: perm.state });
+        if (perm.state === 'granted' && this.isRunning && document.visibilityState === 'visible') {
+          this.startLightweightWebWatch();
+        }
+      };
+    } catch {}
+  }
+
+  /**
+   * Inicia o serviço de geolocalização:
+   * - App Nativo (Android/iOS): exclusivamente @capacitor-community/background-geolocation
+   *   gerenciado pelo SO (Foreground Service + distanceFilter equilibrado de 20m).
+   * - Navegador Web: fallback leve usando apenas watchPosition enquanto a aba está visível
+   *   (sem áudio keep-alive, sem WakeLock e sem Web Worker).
+   */
+  public async start(callback: LocationCallback): Promise<void> {
+    this.activeCallback = callback;
+    if (this.isRunning || this.isStarting) return;
+
+    this.isStarting = true;
+    this.isRunning = true;
+    this.lastAcceptedPoint = null;
+    this.lastSignificantMoveAt = Date.now();
+    this.updateStatus({ isRunning: true, errorMessage: null });
+
+    try {
+      if (Capacitor.isNativePlatform()) {
+        await this.startNativeWatcher();
+      } else {
+        await this.checkWebGeolocationPermission();
+        this.attachLightweightWebLifecycle();
+        if (document.visibilityState === 'visible') {
+          this.startLightweightWebWatch();
+        }
+      }
+    } finally {
+      this.isStarting = false;
+    }
+  }
+
+  private async startNativeWatcher(): Promise<void> {
+    await this.ensureNativeNotificationPermission();
+
+    try {
+      // Remove qualquer watcher anterior por segurança antes de registrar um novo
+      if (this.watcherId) {
+        try {
+          await BackgroundGeolocation.removeWatcher({ id: this.watcherId });
+        } catch {}
+        this.watcherId = null;
+      }
+
+      const id = await BackgroundGeolocation.addWatcher(
+        {
+          backgroundTitle: 'RS Piscinas',
+          backgroundMessage: 'Rastreamento de rota em execução',
+          requestPermissions: true,
+          stale: false,
+          distanceFilter: BALANCED_DISTANCE_FILTER_METERS,
+        },
+        (position?: Location, error?: CallbackError) => {
+          if (!this.isRunning) return;
+
+          if (error) {
+            if (error.code === 'NOT_AUTHORIZED') {
+              this.updateStatus({
+                permissionState: 'denied',
+                errorMessage: 'Permissão de localização em segundo plano não autorizada.',
+              });
+            } else {
+              console.warn('[NativeGeo] Aviso do plugin nativo:', error.message || error.code);
+            }
+            return;
+          }
+
+          if (position && this.activeCallback) {
+            this.updateStatus({ permissionState: 'granted', errorMessage: null });
+            this.processIncomingFix(
+              {
+                latitude: position.latitude,
+                longitude: position.longitude,
+                accuracy: position.accuracy,
+                speed: position.speed,
+                bearing: position.bearing,
+                altitude: position.altitude,
+                time: position.time ?? Date.now(),
+                simulated: Boolean(position.simulated),
+              },
+              this.activeCallback
+            );
+          }
+        }
+      );
+
+      // Caso stop() tenha sido chamado enquanto addWatcher ainda resolvia
+      if (!this.isRunning) {
+        await BackgroundGeolocation.removeWatcher({ id }).catch(() => {});
+        return;
+      }
+
+      this.watcherId = id;
+      this.updateStatus({
+        mode: 'native_os_background',
+        permissionState: 'granted',
+      });
+    } catch (nativeErr: any) {
+      console.warn('[NativeGeo] Falha ao iniciar @capacitor-community/background-geolocation:', nativeErr);
+      this.updateStatus({
+        errorMessage: nativeErr?.message || 'Erro ao iniciar serviço nativo de localização.',
+      });
+    }
+  }
+
+  private attachLightweightWebLifecycle(): void {
+    if (this.boundWebVisibilityHandler) return;
+
+    const handleVisibility = () => {
+      if (!this.isRunning) return;
+      if (document.visibilityState === 'visible') {
+        this.startLightweightWebWatch();
+      } else {
+        // Fallback web leve: pausa o watchPosition ao minimizar a aba para economizar bateria
+        this.stopLightweightWebWatch();
+      }
+    };
+
+    this.boundWebVisibilityHandler = handleVisibility;
+    document.addEventListener('visibilitychange', handleVisibility);
+  }
+
+  private startLightweightWebWatch(): void {
+    if (!this.isRunning || Capacitor.isNativePlatform() || !('geolocation' in navigator)) {
+      return;
+    }
+    if (this.webWatchId !== null) return;
+
+    this.webWatchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (!this.isRunning || !this.activeCallback) return;
+        this.updateStatus({
+          mode: 'web_lightweight',
+          permissionState: 'granted',
+          errorMessage: null,
+        });
+        this.processIncomingFix(
+          {
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            accuracy: pos.coords.accuracy,
+            speed: pos.coords.speed ?? null,
+            bearing: pos.coords.heading ?? null,
+            altitude: pos.coords.altitude ?? null,
+            time: pos.timestamp || Date.now(),
+            simulated: false,
+          },
+          this.activeCallback
+        );
+      },
+      (err) => {
+        if (err.code === err.PERMISSION_DENIED) {
+          this.updateStatus({
+            permissionState: 'denied',
+            errorMessage: 'Permissão de localização negada no navegador.',
+          });
+        }
+      },
+      {
+        enableHighAccuracy: true,
+        maximumAge: 10000,
+        timeout: 20000,
+      }
+    );
+  }
+
+  private stopLightweightWebWatch(): void {
+    if (this.webWatchId !== null && 'geolocation' in navigator) {
+      try {
+        navigator.geolocation.clearWatch(this.webWatchId);
+      } catch {}
+      this.webWatchId = null;
+    }
+  }
+
+  private processIncomingFix(
+    raw: Omit<GeoPoint, 'motionState'>,
+    callback: LocationCallback
+  ): void {
+    if (
+      !Number.isFinite(raw.latitude) ||
+      !Number.isFinite(raw.longitude) ||
+      Math.abs(raw.latitude) > 90 ||
+      Math.abs(raw.longitude) > 180
+    ) {
+      return;
+    }
+
+    const now = raw.time || Date.now();
+    const accuracy = Number.isFinite(raw.accuracy) ? raw.accuracy : 0;
+
+    // Descarta saltos de baixa precisão (> 120m) depois que já possuímos uma posição inicial válida
+    if (this.lastAcceptedPoint && accuracy > MAX_ACCEPTABLE_ACCURACY_METERS) {
+      return;
+    }
+
+    let movedMeters = 999;
+    if (this.lastAcceptedPoint) {
+      movedMeters = calculateDistanceMeters(
+        this.lastAcceptedPoint.lat,
+        this.lastAcceptedPoint.lng,
+        raw.latitude,
+        raw.longitude
+      );
+    }
+
+    const speedMps = raw.speed !== null && Number.isFinite(raw.speed) ? raw.speed : 0;
+    const isActivelyMoving =
+      !this.lastAcceptedPoint ||
+      movedMeters >= BALANCED_DISTANCE_FILTER_METERS ||
+      speedMps >= MOVING_SPEED_THRESHOLD_MPS;
+
+    if (isActivelyMoving) {
+      this.lastSignificantMoveAt = now;
+    }
+
+    const motionState: MotionState =
+      isActivelyMoving || now - this.lastSignificantMoveAt < STATIONARY_THRESHOLD_MS
+        ? 'moving'
+        : 'stationary';
+
+    this.lastAcceptedPoint = { lat: raw.latitude, lng: raw.longitude, time: now };
+    this.updateStatus({ lastFixAt: now, motionState, errorMessage: null });
+
+    callback({
+      ...raw,
+      accuracy,
+      time: now,
+      motionState,
+    });
+  }
+
+  /**
+   * Encerra o watcher nativo do SO (removendo a notificação persistente no Android)
+   * ou o watchPosition leve na web.
    */
   public async stop(): Promise<void> {
     this.isRunning = false;
+    this.isStarting = false;
+    this.activeCallback = null;
+    this.lastAcceptedPoint = null;
 
-    // Para áudio keep-alive e MediaSession
-    this.audioKeepAlive.stop();
-
-    // Para Web Worker
-    if (this.timerWorker) {
-      try {
-        this.timerWorker.postMessage('STOP');
-        this.timerWorker.terminate();
-      } catch {}
-      this.timerWorker = null;
+    if (this.boundWebVisibilityHandler) {
+      document.removeEventListener('visibilitychange', this.boundWebVisibilityHandler);
+      this.boundWebVisibilityHandler = null;
     }
 
+    this.stopLightweightWebWatch();
+
     if (this.watcherId) {
+      const idToRemove = this.watcherId;
+      this.watcherId = null;
       try {
-        await BackgroundGeolocation.removeWatcher({ id: this.watcherId });
+        await BackgroundGeolocation.removeWatcher({ id: idToRemove });
       } catch (err) {
         console.warn('[NativeGeo] Erro ao remover watcher nativo:', err);
       }
-      this.watcherId = null;
     }
 
     try {
       await stopForegroundTrackingNotification();
     } catch {}
 
-    if (this.webWatchId !== null && 'geolocation' in navigator) {
-      navigator.geolocation.clearWatch(this.webWatchId);
-      this.webWatchId = null;
-    }
-
-    if (this.wakeLock) {
-      try {
-        await this.wakeLock.release();
-      } catch {}
-      this.wakeLock = null;
-    }
+    this.updateStatus({
+      isRunning: false,
+      mode: 'inactive',
+      motionState: 'stationary',
+    });
   }
 
   public async openSettings(): Promise<void> {
@@ -301,7 +433,7 @@ class NativeBackgroundGeolocationService {
       try {
         await BackgroundGeolocation.openSettings();
       } catch (e) {
-        console.warn('[NativeGeo] Erro ao abrir configurações:', e);
+        console.warn('[NativeGeo] Erro ao abrir configurações de localização:', e);
       }
     }
   }

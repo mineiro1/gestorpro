@@ -3,7 +3,7 @@ import { Outlet, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { useQueryClient } from '@tanstack/react-query';
-import {  Menu, Store, Wrench, X, Home, Users, UserCircle, Map, LogOut, Bell, MessageSquare, Headphones, Briefcase, History, Contact , Package, Settings, HelpCircle, RefreshCw, Receipt, BarChart3 } from 'lucide-react';
+import {  Menu, Store, Wrench, X, Home, Users, UserCircle, Map, LogOut, Bell, MessageSquare, Headphones, Briefcase, History, Contact , Package, Settings, HelpCircle, RefreshCw, Receipt, BarChart3, Search, Moon, Sun, FileText } from 'lucide-react';
 import clsx from 'clsx';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
@@ -11,6 +11,8 @@ import { PushNotifications } from '@capacitor/push-notifications';
 import { initCapacitorPushNotifications, requestPushPermissions } from '../lib/pushNotifications';
 import EmployeeLocationTracker from './EmployeeLocationTracker';
 import SmsGatewayListener from './SmsGatewayListener';
+import GlobalQuickSearch from './GlobalQuickSearch';
+import { useTheme } from '../contexts/ThemeContext';
 import { evaluateSessionExpiry } from '../lib/chatSessionUtils';
 import { RS_LOGO_BASE64 } from '../assets/logoBase64';
 import { formatAstraCallsNumber, getBrazilianPhoneVariations } from '../lib/whatsapp';
@@ -59,14 +61,14 @@ const NotificationBanner = () => {
   };
 
   return (
-    <div className="bg-gradient-to-r from-blue-950 via-slate-900 to-blue-950 border-b border-sky-500/30 text-sky-200 p-4 flex flex-col sm:flex-row items-center justify-between shadow-lg relative z-50">
+    <div className="bg-gradient-to-r from-[#2E0B5C] via-[#4C1D95] to-[#2E0B5C] border-b border-purple-400/25 text-purple-100 px-4 py-3 flex flex-col sm:flex-row items-center justify-between shadow-sm relative z-50">
       <div className="flex items-center space-x-3 mb-2 sm:mb-0">
-        <Bell className="w-5 h-5 text-sky-400 animate-pulse" />
+        <Bell className="w-5 h-5 text-purple-200 shrink-0" />
         <span className="text-xs sm:text-sm font-medium">Ative as notificações push para receber alertas em tempo real das rotas e serviços.</span>
       </div>
-      <div className="flex space-x-2">
-        <button onClick={requestPermission} className="bg-sky-500 hover:bg-sky-400 text-slate-950 px-4 py-1.5 rounded-xl text-xs sm:text-sm font-bold shadow-md transition cursor-pointer">Ativar</button>
-        <button onClick={dismiss} className="bg-slate-800 hover:bg-slate-700 text-slate-300 px-3 py-1.5 rounded-xl text-xs sm:text-sm border border-slate-700 transition cursor-pointer">Depois</button>
+      <div className="flex space-x-2 shrink-0">
+        <button onClick={requestPermission} className="bg-white hover:bg-purple-50 text-[#2E0B5C] px-4 py-1.5 rounded-lg text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer whitespace-nowrap">Ativar</button>
+        <button onClick={dismiss} className="bg-white/10 hover:bg-white/20 text-purple-100 px-3 py-1.5 rounded-lg text-xs sm:text-sm border border-white/20 transition cursor-pointer whitespace-nowrap">Depois</button>
       </div>
     </div>
   );
@@ -77,7 +79,9 @@ export default function Layout() {
   const notifiedJobsRef = useRef<Set<string>>(new Set());
   const notifiedVisitsRef = useRef<Set<string>>(new Set());
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [isQuickSearchOpen, setIsQuickSearchOpen] = useState(false);
   const { isAdmin, isManager, isClient, userProfile } = useAuth();
+  const { isDark, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
   
@@ -85,6 +89,18 @@ export default function Layout() {
   const [availableClients, setAvailableClients] = useState<any[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
   const [isGlobalRefreshing, setIsGlobalRefreshing] = useState(false);
+
+  // Atalho global Ctrl+K / Cmd+K para busca rápida
+  useEffect(() => {
+    const handleShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsQuickSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, []);
 
   const handleGlobalRefresh = async () => {
     setIsGlobalRefreshing(true);
@@ -179,27 +195,6 @@ export default function Layout() {
   // Escuta novas visitas (e limpezas avulsas) agendadas para este técnico ou admin
   useEffect(() => {
     if (!userProfile) return;
-
-    // Keep app CPU/Screen awake to ensure background notifications and socket updates aren't frozen
-    let wakeLockSentinel: any = null;
-    const requestWakeLock = async () => {
-      try {
-        if ('wakeLock' in navigator && (navigator as any).wakeLock) {
-          wakeLockSentinel = await (navigator as any).wakeLock.request('screen');
-          console.log('[WakeLock] Tela/CPU mantida ativa para não suspender notificações');
-        }
-      } catch (err) {
-        console.log('[WakeLock] WakeLock aviso:', err);
-      }
-    };
-    requestWakeLock();
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        requestWakeLock();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     const requestPerms = async () => {
       if (Capacitor.isNativePlatform()) {
@@ -480,28 +475,23 @@ const isSelf = payload.new.employee_id === userProfile.uid;
       .subscribe();
 
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      if (wakeLockSentinel && typeof wakeLockSentinel.release === 'function') {
-        wakeLockSentinel.release().catch(() => {});
-      }
       supabase.removeChannel(channel);
     };
   }, [userProfile]);
 
-  useEffect(() => {
-    // Solicita permissões de notificação e localização ativamente
-    // Isso forçará o WebView ou app Wrapper no Android a exibir os dialogs
-    
-    
-    // Tenta obter a localização apenas uma vez logo no início para ativar a permissão
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(() => {}, () => {}, { timeout: 5000 });
-    }
-  }, []);
-
   const handleLogout = async () => {
-    await supabase.auth.signOut();
-    navigate('/login');
+    setIsDrawerOpen(false);
+    try {
+      localStorage.removeItem('cachedUserProfile');
+      await Promise.race([
+        supabase.auth.signOut({ scope: 'local' }),
+        new Promise((resolve) => setTimeout(resolve, 1200)),
+      ]);
+      navigate('/login', { replace: true });
+    } catch (e) {
+      console.error('Erro ao sair:', e);
+      window.location.href = '/login';
+    }
   };
 
   let navItems: { name: string; path: string; icon: any; id?: string }[] = isClient ? [
@@ -515,6 +505,7 @@ const isSelf = payload.new.employee_id === userProfile.uid;
         { name: 'Produtos', path: '/products', icon: Package },
         { name: 'Agenda', path: '/agenda', icon: Contact },
         { name: 'Cobranças', path: '/billing', icon: Bell },
+        { name: 'Notas Fiscais', path: '/invoices', icon: FileText },
         { name: 'Despesas', path: '/expenses', icon: Receipt },
         { name: 'Relatórios', path: '/reports', icon: BarChart3 },
         { name: 'Mensagens', path: '/messages', icon: MessageSquare },
@@ -540,71 +531,71 @@ const isSelf = payload.new.employee_id === userProfile.uid;
     navItems.push({ name: 'SuperAdmin', path: '/superadmin', icon: Briefcase });
   }
 
+  const currentPageLabel = (() => {
+    const matched = navItems.find(
+      (item) => location.pathname === item.path || (item.path !== '/' && location.pathname.startsWith(item.path))
+    );
+    if (matched) return matched.name;
+    if (location.pathname.startsWith('/clients/')) return 'Ficha do Cliente';
+    if (location.pathname.startsWith('/employees/')) return 'Cadastro de Colaborador';
+    return 'Painel';
+  })();
+
   return (
-    <div className="h-screen w-full bg-slate-950 text-slate-100 flex overflow-hidden">
+    <div className="h-screen w-full bg-[#F5F4F9] dark:bg-[#0F0A1A] text-[#1E1B2E] dark:text-[#F4F1FA] flex overflow-hidden transition-colors duration-200">
       <EmployeeLocationTracker />
       <SmsGatewayListener />
+      <GlobalQuickSearch
+        isOpen={isQuickSearchOpen}
+        onClose={() => setIsQuickSearchOpen(false)}
+        availableClients={availableClients}
+        onSelectClientPortal={(clientId) => setSelectedClientId(clientId)}
+      />
       {/* Mobile drawer overlay */}
       {isDrawerOpen && (
-        <div 
-          className="fixed inset-0 bg-black/70 backdrop-blur-sm z-40 lg:hidden transition-opacity"
+        <div
+          className="fixed inset-0 bg-[#1B0638]/60 backdrop-blur-xs z-40 lg:hidden transition-opacity"
           onClick={() => setIsDrawerOpen(false)}
         />
       )}
 
-      {/* Sidebar */}
+      {/* Sidebar — Deep Royal Purple (#2E0B5C) */}
       <aside
         className={clsx(
-          "fixed inset-y-0 left-0 z-50 w-72 h-[100dvh] max-h-[100dvh] bg-slate-950 text-slate-100 border-r border-slate-800 flex flex-col transform transition-transform duration-300 ease-in-out lg:translate-x-0 lg:static lg:h-screen lg:shrink-0 shadow-2xl lg:shadow-none overflow-hidden",
+          "fixed inset-y-0 left-0 z-50 w-64 h-[100dvh] max-h-[100dvh] bg-gradient-to-b from-[#2E0B5C] via-[#2A0855] to-[#200544] text-white border-r border-white/10 flex flex-col transform transition-transform duration-300 ease-in-out lg:translate-x-0 lg:static lg:h-screen lg:shrink-0 shadow-2xl lg:shadow-none overflow-hidden",
           isDrawerOpen ? "translate-x-0" : "-translate-x-full"
         )}
       >
-        {/* Header */}
-        <div className="flex flex-col bg-slate-900 border-b border-slate-800 shrink-0">
-          <div className="flex items-center justify-between h-16 px-6">
-            <span className="text-xl font-black text-white tracking-tight truncate max-w-[200px]">
-              {userProfile?.whatsappSettings?.companyName || "RS Piscinas"}
-            </span>
-            <button onClick={() => setIsDrawerOpen(false)} className="lg:hidden text-slate-400 hover:text-white transition-colors">
-              <X size={24} />
+        {/* Brand Header */}
+        <div className="flex flex-col shrink-0 border-b border-white/10">
+          <div className="flex items-center justify-between h-16 px-5">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/20 p-1 flex items-center justify-center shrink-0">
+                <img
+                  src={userProfile?.whatsappSettings?.companyLogo || RS_LOGO_BASE64}
+                  alt="Logo"
+                  className="max-h-full max-w-full object-contain"
+                  onError={(e) => {
+                    if (e.currentTarget.src !== RS_LOGO_BASE64) {
+                      e.currentTarget.src = RS_LOGO_BASE64;
+                    } else {
+                      e.currentTarget.style.display = "none";
+                    }
+                  }}
+                />
+              </div>
+              <span className="text-lg font-extrabold text-white tracking-tight truncate">
+                {userProfile?.whatsappSettings?.companyName || "RS Piscinas"}
+              </span>
+            </div>
+            <button onClick={() => setIsDrawerOpen(false)} className="lg:hidden text-purple-200 hover:text-white transition-colors p-1">
+              <X size={22} />
             </button>
-          </div>
-          <div className="w-full aspect-video bg-slate-950 overflow-hidden border-b border-slate-800 p-2 flex items-center justify-center">
-            <img 
-              src={userProfile?.whatsappSettings?.companyLogo || RS_LOGO_BASE64} 
-              alt="Logo" 
-              className="max-h-full max-w-full object-contain" 
-              onError={(e) => { 
-                if (e.currentTarget.src !== RS_LOGO_BASE64) {
-                  e.currentTarget.src = RS_LOGO_BASE64;
-                } else {
-                  e.currentTarget.style.display = "none";
-                }
-              }} 
-            />
-          </div>
-        </div>
-
-        {/* User Profile Section */}
-        <div className="p-5 bg-slate-900/60 border-b border-slate-800 shrink-0">
-          <div className="flex items-center space-x-3.5">
-            <div className="w-11 h-11 rounded-xl bg-gradient-to-tr from-sky-600 to-blue-500 flex items-center justify-center text-white font-bold text-lg shadow-md shadow-sky-500/20">
-              {userProfile?.name?.charAt(0).toUpperCase() || 'U'}
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-bold text-white truncate">{userProfile?.name}</p>
-              <p className="text-[11px] text-sky-400 font-semibold tracking-wider uppercase mt-0.5">
-                {userProfile?.role === 'admin' ? 'Administrador' : userProfile?.role === 'manager' ? 'Gestor' : userProfile?.role === 'client' ? 'Cliente' : 'Colaborador'}
-              </p>
-            </div>
           </div>
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 px-3 py-5 space-y-1.5 overflow-y-auto overscroll-contain">
-          <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-3 px-3">
-            Menu Principal
-          </div>
+        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto overscroll-contain">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = location.pathname === item.path || (item.path !== '/' && location.pathname.startsWith(item.path));
@@ -615,26 +606,26 @@ const isSelf = payload.new.employee_id === userProfile.uid;
                   to={item.path}
                   onClick={() => setIsDrawerOpen(false)}
                   className={clsx(
-                    "flex items-center px-3.5 py-2.5 rounded-xl transition-all duration-200 group text-sm font-medium",
-                    isActive 
-                      ? "bg-gradient-to-r from-sky-500/20 to-blue-600/20 text-sky-300 border border-sky-500/30 shadow-sm font-semibold" 
-                      : "text-slate-400 hover:bg-slate-900 hover:text-white"
+                    "flex items-center px-3.5 py-2.5 rounded-xl transition-all duration-150 group text-[14px]",
+                    isActive
+                      ? "bg-white/15 text-white font-semibold shadow-xs border border-white/10"
+                      : "text-purple-100/80 hover:bg-white/10 hover:text-white font-medium"
                   )}
                 >
-                  <Icon 
-                    size={19} 
+                  <Icon
+                    size={18}
                     className={clsx(
-                      "mr-3 transition-colors duration-200 shrink-0",
-                      isActive ? "text-sky-400" : "text-slate-500 group-hover:text-sky-400"
-                    )} 
+                      "mr-3 transition-colors duration-150 shrink-0",
+                      isActive ? "text-white" : "text-purple-300/80 group-hover:text-white"
+                    )}
                   />
                   <span className="truncate">{item.name}</span>
                 </Link>
-                
+
                 {/* Client Selection List (If client has multiple profiles) */}
                 {item.name === 'Meu Painel' && isClient && availableClients.length > 1 && (
-                  <div className="mt-1.5 ml-4 pl-3 border-l border-slate-800 space-y-1">
-                    <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5 mt-1.5">
+                  <div className="mt-1.5 ml-4 pl-3 border-l border-white/15 space-y-1">
+                    <div className="text-[10px] font-bold text-purple-300/70 uppercase tracking-wider mb-1.5 mt-1.5">
                       Meus Cadastros
                     </div>
                     {availableClients.map(client => (
@@ -645,15 +636,15 @@ const isSelf = payload.new.employee_id === userProfile.uid;
                           setIsDrawerOpen(false);
                         }}
                         className={clsx(
-                          "flex items-center w-full px-2.5 py-1.5 rounded-lg transition-all duration-200 text-left",
+                          "flex items-center w-full px-2.5 py-1.5 rounded-lg transition-all duration-150 text-left",
                           selectedClientId === client.id
-                            ? "bg-sky-500/20 text-sky-300 shadow-sm border border-sky-500/30"
-                            : "text-slate-400 hover:bg-slate-900 hover:text-white"
+                            ? "bg-white/15 text-white font-semibold"
+                            : "text-purple-200/80 hover:bg-white/10 hover:text-white"
                         )}
                       >
                         <Users size={13} className={clsx(
                           "mr-2 shrink-0",
-                          selectedClientId === client.id ? "text-sky-400" : "text-slate-500"
+                          selectedClientId === client.id ? "text-white" : "text-purple-300/70"
                         )} />
                         <span className="text-xs font-medium truncate">{client.name}</span>
                       </button>
@@ -665,60 +656,164 @@ const isSelf = payload.new.employee_id === userProfile.uid;
           })}
         </nav>
 
-        {/* Footer / Logout */}
-        <div className="p-3 pb-24 lg:pb-3 border-t border-slate-800 shrink-0 bg-slate-950">
+        {/* Bottom User Profile, Theme Switch & Logout Card */}
+        <div className="p-3 pb-24 lg:pb-3 shrink-0 space-y-2">
           <button
-            onClick={handleLogout}
-            className="flex items-center w-full px-3.5 py-3 text-red-300 bg-red-950/30 hover:bg-red-900/50 rounded-xl border border-red-800/40 transition-all duration-200 group text-sm font-bold shadow-md cursor-pointer"
+            type="button"
+            onClick={toggleTheme}
+            className="flex items-center justify-between w-full px-3 py-2 text-purple-100 hover:text-white bg-white/8 hover:bg-white/14 rounded-xl border border-white/12 transition-all duration-150 text-xs font-semibold cursor-pointer"
+            title={isDark ? 'Alternar para Modo Claro' : 'Alternar para Modo Escuro'}
           >
-            <LogOut size={18} className="mr-3 text-red-400 group-hover:text-red-200 transition-colors shrink-0" />
-            <span>Sair do Sistema</span>
+            <span className="flex items-center gap-2">
+              {isDark ? <Sun size={15} className="text-amber-300 shrink-0" /> : <Moon size={15} className="text-purple-200 shrink-0" />}
+              <span>{isDark ? 'Modo Claro' : 'Modo Escuro'}</span>
+            </span>
+            <span className="text-[10px] text-purple-200/75 font-medium">
+              {isDark ? 'Ativo' : 'Off'}
+            </span>
           </button>
+
+          <div className="rounded-xl bg-white/8 border border-white/12 p-3 space-y-3">
+            <div className="flex items-center space-x-3">
+              <div className="w-9 h-9 rounded-lg bg-[#7C3AED] flex items-center justify-center text-white font-bold text-sm shrink-0 shadow-xs">
+                {userProfile?.name?.charAt(0).toUpperCase() || 'U'}
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-xs font-bold text-white truncate">{userProfile?.name}</p>
+                <p className="text-[11px] text-purple-200/80 font-medium truncate">
+                  {userProfile?.role === 'admin' ? 'Administrador' : userProfile?.role === 'manager' ? 'Gestor' : userProfile?.role === 'client' ? 'Cliente' : 'Colaborador'}
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={handleLogout}
+              className="flex items-center justify-center w-full px-3 py-2 text-purple-100 hover:text-white bg-white/8 hover:bg-red-500/25 rounded-lg border border-white/15 hover:border-red-400/40 transition-all duration-150 group text-xs font-semibold cursor-pointer"
+            >
+              <LogOut size={15} className="mr-2 text-purple-200 group-hover:text-red-200 transition-colors shrink-0" />
+              <span>Sair do Sistema</span>
+            </button>
+          </div>
         </div>
       </aside>
 
       {/* Main content */}
-      <div className="flex-1 h-screen flex flex-col min-w-0 overflow-hidden relative pb-16 lg:pb-0 bg-slate-100">
-        <header className="bg-slate-900 border-b border-slate-800 h-16 flex items-center justify-between px-4 lg:hidden shrink-0">
-          <div className="flex items-center">
+      <div className="flex-1 h-screen flex flex-col min-w-0 overflow-hidden relative pb-16 lg:pb-0 bg-[#F5F4F9] dark:bg-[#0F0A1A]">
+        {/* Mobile Header */}
+        <header className="bg-[#2E0B5C] dark:bg-[#190833] border-b border-white/10 h-14 flex items-center justify-between px-4 lg:hidden shrink-0 shadow-sm">
+          <div className="flex items-center min-w-0">
             <button
               onClick={() => setIsDrawerOpen(true)}
-              className="text-slate-400 hover:text-white transition-colors focus:outline-none p-2 -ml-2 cursor-pointer"
+              className="text-purple-100 hover:text-white transition-colors focus:outline-none p-2 -ml-2 cursor-pointer"
+              aria-label="Abrir menu"
             >
-              <Menu size={24} />
+              <Menu size={22} />
             </button>
-            <div className="flex items-center space-x-2 ml-2">
-              <span className="text-lg font-bold text-white truncate max-w-[160px] sm:max-w-[200px]">
+            <div className="flex items-center space-x-2 ml-1.5 min-w-0">
+              <span className="text-base font-extrabold text-white truncate max-w-[150px] sm:max-w-[200px]">
                 {userProfile?.whatsappSettings?.companyName || "RS Piscinas"}
               </span>
             </div>
           </div>
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center space-x-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsQuickSearchOpen(true)}
+              className="flex items-center justify-center p-2 text-purple-100 hover:text-white active:bg-white/15 rounded-xl transition-colors border border-white/15 bg-white/10 cursor-pointer"
+              title="Busca rápida"
+              aria-label="Busca rápida"
+            >
+              <Search size={17} className="text-purple-200" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="flex items-center justify-center p-2 text-purple-100 hover:text-white active:bg-white/15 rounded-xl transition-colors border border-white/15 bg-white/10 cursor-pointer"
+              title={isDark ? 'Modo Claro' : 'Modo Escuro'}
+              aria-label={isDark ? 'Ativar Modo Claro' : 'Ativar Modo Escuro'}
+            >
+              {isDark ? <Sun size={17} className="text-amber-300" /> : <Moon size={17} className="text-purple-200" />}
+            </button>
             <button
               onClick={handleGlobalRefresh}
               disabled={isGlobalRefreshing}
-              className="flex items-center justify-center p-2 text-slate-300 hover:text-white active:bg-slate-800 rounded-xl transition-colors border border-slate-700 bg-slate-800/80 cursor-pointer"
+              className="flex items-center justify-center p-2 text-purple-100 hover:text-white active:bg-white/15 rounded-xl transition-colors border border-white/15 bg-white/10 cursor-pointer"
               title="Atualizar dados do aplicativo"
+              aria-label="Atualizar dados"
             >
-              <RefreshCw size={19} className={clsx("text-sky-400", isGlobalRefreshing && "animate-spin")} />
+              <RefreshCw size={17} className={clsx("text-purple-200", isGlobalRefreshing && "animate-spin")} />
             </button>
             <button
               onClick={handleLogout}
-              className="flex items-center justify-center p-2 text-red-400 hover:text-red-300 hover:bg-red-950/50 active:bg-red-950/80 rounded-xl transition-colors border border-red-900/40 bg-red-950/20 cursor-pointer"
+              className="flex items-center justify-center p-2 text-red-200 hover:text-white hover:bg-red-500/30 rounded-xl transition-colors border border-red-300/25 bg-red-500/15 cursor-pointer"
               title="Sair do Sistema"
+              aria-label="Sair"
             >
-              <LogOut size={19} />
+              <LogOut size={17} />
+            </button>
+          </div>
+        </header>
+
+        {/* Desktop Sticky Top Bar with Breadcrumb + Global Quick Search */}
+        <header className="hidden lg:flex items-center justify-between gap-6 h-16 px-7 bg-white/90 dark:bg-[#171126]/90 backdrop-blur-md border-b border-[#E6E2F0] dark:border-[#2E2348] shrink-0 sticky top-0 z-30 transition-colors duration-200">
+          {/* Left: Contextual breadcrumb */}
+          <div className="flex items-center gap-2 text-sm min-w-0">
+            <span className="font-semibold text-[#6B6782] dark:text-[#A89EC0] whitespace-nowrap">
+              {userProfile?.whatsappSettings?.companyName || 'RS Piscinas'}
+            </span>
+            <span className="text-[#C4B8DC] dark:text-[#4D3D70]" aria-hidden="true">/</span>
+            <span className="font-bold text-[#1E1B2E] dark:text-[#F4F1FA] truncate">
+              {currentPageLabel}
+            </span>
+          </div>
+
+          {/* Center/Right: Global Quick Search Trigger + Utility Actions */}
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsQuickSearchOpen(true)}
+              className="flex items-center justify-between gap-4 w-72 xl:w-80 px-3.5 py-2 rounded-xl bg-[#F5F4F9] dark:bg-[#221938] hover:bg-[#EFEAF9] dark:hover:bg-[#2B2046] border border-[#E6E2F0] dark:border-[#342754] text-left transition-colors cursor-pointer group"
+            >
+              <span className="flex items-center gap-2.5 text-xs text-[#6B6782] dark:text-[#A89EC0] truncate">
+                <Search size={15} className="text-[#6B21A8] dark:text-[#C084FC] shrink-0" />
+                <span className="truncate">
+                  {isClient ? 'Busca rápida no portal...' : 'Buscar cliente, rota ou página...'}
+                </span>
+              </span>
+              <kbd className="text-[10px] font-mono font-semibold text-[#6B6782] dark:text-[#A89EC0] bg-white dark:bg-[#171126] border border-[#DFD9EC] dark:border-[#3A2C59] px-1.5 py-0.5 rounded-md shrink-0">
+                Ctrl K
+              </kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleGlobalRefresh}
+              disabled={isGlobalRefreshing}
+              className="p-2.5 rounded-xl border border-[#E6E2F0] dark:border-[#2E2348] bg-white dark:bg-[#1E1631] hover:border-[#C4B5FD] dark:hover:border-[#6D28D9] text-[#6B6782] dark:text-[#C4B8DC] hover:text-[#6B21A8] dark:hover:text-white transition-colors cursor-pointer"
+              title="Atualizar dados"
+              aria-label="Atualizar dados"
+            >
+              <RefreshCw size={16} className={clsx(isGlobalRefreshing && 'animate-spin text-[#6B21A8] dark:text-[#C084FC]')} />
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="p-2.5 rounded-xl border border-[#E6E2F0] dark:border-[#2E2348] bg-white dark:bg-[#1E1631] hover:border-[#C4B5FD] dark:hover:border-[#6D28D9] text-[#6B6782] dark:text-[#C4B8DC] hover:text-[#6B21A8] dark:hover:text-amber-300 transition-colors cursor-pointer"
+              title={isDark ? 'Alternar para Modo Claro' : 'Alternar para Modo Escuro'}
+              aria-label={isDark ? 'Alternar para Modo Claro' : 'Alternar para Modo Escuro'}
+            >
+              {isDark ? <Sun size={16} className="text-amber-300" /> : <Moon size={16} />}
             </button>
           </div>
         </header>
 
         <NotificationBanner />
-        <main className="flex-1 p-4 lg:p-8 overflow-y-auto overscroll-contain bg-slate-100 text-slate-900">
+        <main className="flex-1 p-4 lg:p-7 overflow-y-auto overscroll-contain bg-[#F5F4F9] dark:bg-[#0F0A1A] text-[#1E1B2E] dark:text-[#F4F1FA] transition-colors duration-200">
           <Outlet context={{ availableClients, selectedClientId }} />
         </main>
-        
+
         {/* Mobile Bottom Navigation */}
-        <nav className="lg:hidden fixed bottom-0 left-0 right-0 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 h-16 flex justify-around items-center z-40 px-2 pb-safe shadow-2xl">
+        <nav className="lg:hidden fixed bottom-0 left-0 right-0 bg-[#2E0B5C] border-t border-white/10 h-16 flex justify-around items-center z-40 px-2 pb-safe shadow-2xl">
           {(isClient ? [
              { name: 'Painel', path: '/client-panel', icon: Home },
              { name: 'Lojas', path: '/partners', icon: Store },
@@ -740,10 +835,10 @@ const isSelf = payload.new.employee_id === userProfile.uid;
                 to={item.path}
                 className={clsx(
                   "flex flex-col items-center justify-center w-full h-full space-y-1 transition-colors",
-                  isActive ? "text-sky-400 font-bold" : "text-slate-400 hover:text-slate-200"
+                  isActive ? "text-white font-bold" : "text-purple-300/75 hover:text-white"
                 )}
               >
-                <Icon size={20} className={isActive ? "text-sky-400" : "text-slate-400"} />
+                <Icon size={20} className={isActive ? "text-white" : "text-purple-300/75"} />
                 <span className="text-[10px] font-medium leading-none truncate w-full text-center px-1">{item.name}</span>
               </Link>
             );

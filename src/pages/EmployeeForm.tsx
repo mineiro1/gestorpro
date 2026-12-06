@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, secondarySupabase } from '../lib/supabase';
+import { UserCircle } from 'lucide-react';
 
 export default function EmployeeForm() {
   const { id } = useParams();
@@ -265,131 +266,179 @@ export default function EmployeeForm() {
     }
   };
 
-  if (fetching) return <div>Carregando...</div>;
+  if (fetching) return (
+    <div className="flex items-center justify-center py-16">
+      <div className="animate-spin rounded-full h-9 w-9 border-2 border-[#6B21A8] border-t-transparent"></div>
+    </div>
+  );
 
   return (
-    <div className="max-w-2xl mx-auto">
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-bold text-gray-800">
-          {id ? 'Editar Colaborador' : 'Novo Colaborador'}
-        </h1>
-        <button
-          onClick={() => navigate('/employees')}
-          className="text-gray-600 hover:text-gray-900"
-        >
-          Voltar
-        </button>
-      </div>
+    <div className="max-w-3xl mx-auto">
+      <div className="bg-white rounded-2xl border border-[#E6E2F0] shadow-[0_1px_3px_rgba(46,11,92,0.05)] overflow-hidden">
+        <div className="h-1.5 w-full bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED]" />
 
-      {error && (
-        <div className="bg-red-50 text-red-500 p-3 rounded-md mb-6 text-sm">
-          {error}
+        <div className="p-5 sm:p-6 flex justify-between items-center border-b border-[#EFEBF7]">
+          <div className="flex items-center gap-3.5">
+            <div className="w-10 h-10 rounded-xl bg-[#6B21A8] text-white flex items-center justify-center shadow-xs shrink-0">
+              <UserCircle size={22} />
+            </div>
+            <div>
+              <h1 className="text-xl font-extrabold text-[#1E1B2E] tracking-tight">
+                {id ? 'Editar Colaborador' : 'Cadastro de Colaborador'}
+              </h1>
+              <p className="text-xs sm:text-sm text-[#6B6782]">Configure os dados pessoais, acesso e clientes vinculados.</p>
+            </div>
+          </div>
+          <button
+            onClick={() => navigate('/employees')}
+            className="px-3.5 py-2 bg-white border border-[#D8D0E8] text-[#5B21B6] hover:bg-[#F5F0FF] rounded-lg text-sm font-semibold transition-colors cursor-pointer"
+          >
+            Voltar
+          </button>
         </div>
-      )}
 
-      <div className="bg-white rounded-xl shadow-sm p-6">
-        <form onSubmit={handleSubmit} className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Nome Completo</label>
-              <input
-                type="text"
-                required
-                value={formData.name}
-                onChange={e => setFormData({...formData, name: e.target.value})}
-                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-primary focus:border-primary outline-none"
-              />
+        <div className="p-5 sm:p-6">
+          {error && (
+            <div className="bg-red-50 border border-red-200 text-red-700 p-3.5 rounded-xl mb-6 text-sm font-medium">
+              {error}
             </div>
+          )}
 
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Telefone</label>
-              <input
-                type="tel"
-                required
-                value={formData.phone}
-                onChange={e => setFormData({...formData, phone: e.target.value})}
-                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-primary focus:border-primary outline-none"
-              />
-            </div>
+          <form onSubmit={handleSubmit} className="space-y-6">
+            {/* Dados Pessoais */}
+            <div className="space-y-4">
+              <div className="bg-[#EFEBF7] text-[#2E0B5C] font-bold text-sm px-4 py-2 rounded-lg">
+                Dados Pessoais e Contato
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-[#4B4463] mb-1.5">Nome Completo *</label>
+                  <input
+                    type="text"
+                    required
+                    value={formData.name}
+                    onChange={e => setFormData({...formData, name: e.target.value})}
+                    className="w-full px-3.5 py-2.5 bg-white border border-[#DCD6E8] rounded-lg focus:ring-2 focus:ring-[#7C3AED]/20 focus:border-[#6B21A8] outline-none text-sm text-[#1E1B2E]"
+                  />
+                </div>
 
-            <div className="md:col-span-2">
-              <label className="block text-sm font-medium text-gray-700 mb-2">Perfil de Acesso</label>
-              <div className="flex gap-4">
-                <label className="flex items-center space-x-2 cursor-pointer">
+                <div>
+                  <label className="block text-xs font-bold text-[#4B4463] mb-1.5">Telefone *</label>
                   <input
-                    type="radio"
-                    name="role"
-                    value="employee"
-                    checked={formData.role === 'employee'}
-                    onChange={(e) => setFormData({ ...formData, role: e.target.value })}
-                    className="form-radio text-primary"
+                    type="tel"
+                    required
+                    value={formData.phone}
+                    onChange={e => setFormData({...formData, phone: e.target.value})}
+                    className="w-full px-3.5 py-2.5 bg-white border border-[#DCD6E8] rounded-lg focus:ring-2 focus:ring-[#7C3AED]/20 focus:border-[#6B21A8] outline-none text-sm text-[#1E1B2E]"
                   />
-                  <span>Colaborador Padrão</span>
-                </label>
-                <label className="flex items-center space-x-2 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="role"
-                    value="manager"
-                    checked={formData.role === 'manager'}
-                    onChange={(e) => setFormData({ ...formData, role: e.target.value })}
-                    className="form-radio text-primary"
-                  />
-                  <span>Gestor (Acesso Amplo, Sem Ações Críticas)</span>
-                </label>
+                </div>
               </div>
             </div>
 
-            <div className="md:col-span-2">
-              <label className="block text-sm font-medium text-gray-700 mb-1">Senha de Acesso</label>
-              <input
-                type="text"
-                required
-                minLength={6}
-                value={formData.password}
-                onChange={e => setFormData({...formData, password: e.target.value})}
-                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-primary focus:border-primary outline-none"
-                placeholder="Digite a senha"
-              />
-              {id && (
-                <p className="text-xs text-gray-500 mt-1">
-                  Altere este campo para atualizar a senha do colaborador.
-                </p>
-              )}
+            {/* Acesso e Permissões */}
+            <div className="space-y-4">
+              <div className="bg-[#EFEBF7] text-[#2E0B5C] font-bold text-sm px-4 py-2 rounded-lg">
+                Acesso e Permissões
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-bold text-[#4B4463] mb-2">Perfil de Acesso</label>
+                  <div className="flex flex-col sm:flex-row gap-3">
+                    <label className={`flex items-center space-x-2.5 px-4 py-3 rounded-xl border cursor-pointer transition-all ${
+                      formData.role === 'employee'
+                        ? 'bg-[#F5F0FF] border-[#6B21A8] text-[#2E0B5C] font-semibold'
+                        : 'bg-white border-[#DCD6E8] text-[#4B4463] hover:bg-[#FAF9FC]'
+                    }`}>
+                      <input
+                        type="radio"
+                        name="role"
+                        value="employee"
+                        checked={formData.role === 'employee'}
+                        onChange={(e) => setFormData({ ...formData, role: e.target.value })}
+                        className="accent-[#6B21A8] w-4 h-4"
+                      />
+                      <span className="text-sm">Colaborador Padrão</span>
+                    </label>
+                    <label className={`flex items-center space-x-2.5 px-4 py-3 rounded-xl border cursor-pointer transition-all ${
+                      formData.role === 'manager'
+                        ? 'bg-[#F5F0FF] border-[#6B21A8] text-[#2E0B5C] font-semibold'
+                        : 'bg-white border-[#DCD6E8] text-[#4B4463] hover:bg-[#FAF9FC]'
+                    }`}>
+                      <input
+                        type="radio"
+                        name="role"
+                        value="manager"
+                        checked={formData.role === 'manager'}
+                        onChange={(e) => setFormData({ ...formData, role: e.target.value })}
+                        className="accent-[#6B21A8] w-4 h-4"
+                      />
+                      <span className="text-sm">Gestor (Acesso Amplo, Sem Ações Críticas)</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-bold text-[#4B4463] mb-1.5">Senha de Acesso *</label>
+                  <input
+                    type="text"
+                    required
+                    minLength={6}
+                    value={formData.password}
+                    onChange={e => setFormData({...formData, password: e.target.value})}
+                    className="w-full px-3.5 py-2.5 bg-white border border-[#DCD6E8] rounded-lg focus:ring-2 focus:ring-[#7C3AED]/20 focus:border-[#6B21A8] outline-none text-sm text-[#1E1B2E]"
+                    placeholder="Digite a senha"
+                  />
+                  {id && (
+                    <p className="text-xs text-[#6B6782] mt-1">
+                      Altere este campo para atualizar a senha do colaborador.
+                    </p>
+                  )}
+                </div>
+              </div>
             </div>
 
-            <div className="md:col-span-2">
-              <label className="block text-sm font-medium text-gray-700 mb-2">Vincular Clientes</label>
-              <div className="border border-gray-200 rounded-lg max-h-60 overflow-y-auto p-4 space-y-2">
+            {/* Vincular Clientes */}
+            <div className="space-y-3">
+              <div className="bg-[#EFEBF7] text-[#2E0B5C] font-bold text-sm px-4 py-2 rounded-lg">
+                Vincular Clientes ({selectedClients.length} selecionado{selectedClients.length === 1 ? '' : 's'})
+              </div>
+              <div className="border border-[#E6E2F0] rounded-xl max-h-60 overflow-y-auto p-3 space-y-1 bg-[#FAF9FC]">
                 {availableClients.length === 0 ? (
-                  <p className="text-sm text-gray-500">Nenhum cliente disponível para vínculo.</p>
+                  <p className="text-sm text-[#6B6782] p-2">Nenhum cliente disponível para vínculo.</p>
                 ) : (
                   availableClients.map(client => (
-                    <label key={client.id} className="flex items-center space-x-3 p-2 hover:bg-gray-50 rounded-md cursor-pointer">
+                    <label key={client.id} className="flex items-center space-x-3 p-2.5 hover:bg-[#F3E8FF]/60 rounded-lg cursor-pointer transition-colors">
                       <input
                         type="checkbox"
                         checked={selectedClients.includes(client.id)}
                         onChange={() => handleClientToggle(client.id)}
-                        className="w-4 h-4 text-primary rounded border-gray-300 focus:ring-primary"
+                        className="w-4 h-4 accent-[#6B21A8] rounded border-[#DCD6E8]"
                       />
-                      <span className="text-sm text-gray-700">{client.name} - {client.address}</span>
+                      <span className="text-sm text-[#1E1B2E] font-medium">{client.name} <span className="text-[#6B6782] font-normal">— {client.address}</span></span>
                     </label>
                   ))
                 )}
               </div>
             </div>
-          </div>
 
-          <div className="pt-4 flex justify-end">
-            <button
-              type="submit"
-              disabled={loading}
-              className="bg-primary text-white px-6 py-2 rounded-lg font-semibold hover:bg-primary-light transition-colors disabled:opacity-50"
-            >
-              {loading ? 'Salvando...' : 'Salvar Colaborador'}
-            </button>
-          </div>
-        </form>
+            <div className="pt-4 border-t border-[#EFEBF7] flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => navigate('/employees')}
+                className="px-5 py-2.5 bg-white border border-[#D8D0E8] text-[#5B21B6] rounded-lg font-semibold text-sm hover:bg-[#F5F0FF] transition-colors cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={loading}
+                className="bg-[#6B21A8] hover:bg-[#581C87] text-white px-6 py-2.5 rounded-lg font-semibold text-sm transition-colors disabled:opacity-50 shadow-xs cursor-pointer"
+              >
+                {loading ? 'Salvando...' : 'Salvar Colaborador'}
+              </button>
+            </div>
+          </form>
+        </div>
       </div>
     </div>
   );

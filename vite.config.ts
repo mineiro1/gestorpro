@@ -18,9 +18,33 @@ export default defineConfig(({mode}) => {
     server: {
       hmr: process.env.DISABLE_HMR !== 'true',
     },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-router-dom',
+        '@tanstack/react-query',
+        '@supabase/supabase-js',
+        'lucide-react',
+        'clsx',
+        'date-fns',
+      ],
+    },
     build: {
       outDir: 'dist',
-      emptyOutDir: false,
+      emptyOutDir: true,
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            'vendor-react': ['react', 'react-dom', 'react-router-dom'],
+            'vendor-query': ['@tanstack/react-query'],
+            'vendor-supabase': ['@supabase/supabase-js'],
+            'vendor-icons': ['lucide-react'],
+            'vendor-pdf': ['jspdf', 'jspdf-autotable'],
+            'vendor-maps': ['@vis.gl/react-google-maps'],
+          },
+        },
+      },
     }
   };
 });

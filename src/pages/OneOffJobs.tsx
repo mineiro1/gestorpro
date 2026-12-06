@@ -415,57 +415,60 @@ export default function OneOffJobs() {
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
       {/* Cabeçalho */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center bg-white p-6 rounded-2xl shadow-sm border border-slate-200 gap-4">
-        <div className="flex items-center space-x-3">
-          <div className="p-3 bg-blue-50 text-blue-600 rounded-xl">
-            <Briefcase size={28} />
+      <div className="rs-card overflow-hidden">
+        <div className="h-1.5 bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED]" />
+        <div className="p-5 sm:p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-[#6B21A8] text-white flex items-center justify-center shadow-xs shrink-0">
+              <Briefcase size={22} />
+            </div>
+            <div>
+              <h1 className="text-xl sm:text-2xl font-bold text-[#1E1B2E] dark:text-[#F4F1FA] tracking-tight">Serviços Avulsos</h1>
+              <p className="text-[#6B6782] dark:text-[#A39AB8] text-sm">Gerencie ordens de serviço pontuais e visitas avulsas</p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-2xl font-bold text-slate-800">Serviços Avulsos</h1>
-            <p className="text-slate-500 text-sm">Gerencie ordens de serviço pontuais e visitas avulsas</p>
+
+          <div className="flex items-center space-x-2.5 w-full sm:w-auto justify-end">
+            <button
+              onClick={() => {
+                fetchJobs(true);
+                fetchEmployees();
+              }}
+              disabled={isRefreshing}
+              className="flex items-center justify-center bg-white dark:bg-[#1E192B] border border-[#D8D0E8] dark:border-[#362E4D] text-[#5B21B6] dark:text-[#C4B5FD] px-3.5 py-2 rounded-lg hover:bg-[#F5F0FF] dark:hover:bg-[#2A223D] transition-all font-semibold text-sm shrink-0 disabled:opacity-60"
+              title="Atualizar lista de avulsos"
+            >
+              <RefreshCw size={16} className={`mr-1.5 text-[#6B21A8] dark:text-[#C4B5FD] ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span>{isRefreshing ? 'Atualizando...' : 'Atualizar'}</span>
+            </button>
+
+            <button
+              onClick={handleOpenCreateModal}
+              className="flex items-center px-4 py-2 bg-[#6B21A8] hover:bg-[#581C87] text-white rounded-lg transition-colors text-sm font-semibold shadow-xs whitespace-nowrap"
+            >
+              <Plus size={18} className="mr-1.5" />
+              Novo Serviço Avulso
+            </button>
           </div>
-        </div>
-
-        <div className="flex items-center space-x-3 w-full sm:w-auto justify-end">
-          <button
-            onClick={() => {
-              fetchJobs(true);
-              fetchEmployees();
-            }}
-            disabled={isRefreshing}
-            className="flex items-center justify-center bg-white border border-slate-200 text-slate-700 px-3.5 py-2 rounded-xl hover:bg-slate-50 active:bg-slate-100 transition-all shadow-sm font-medium text-sm shrink-0 disabled:opacity-60"
-            title="Atualizar lista de avulsos"
-          >
-            <RefreshCw size={17} className={`mr-1.5 text-blue-600 ${isRefreshing ? 'animate-spin' : ''}`} />
-            <span>{isRefreshing ? 'Atualizando...' : 'Atualizar'}</span>
-          </button>
-
-          <button
-            onClick={handleOpenCreateModal}
-            className="flex items-center px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition-colors text-sm font-semibold shadow-sm whitespace-nowrap"
-          >
-            <Plus size={18} className="mr-1.5" />
-            Novo Serviço Avulso
-          </button>
         </div>
       </div>
 
       {/* Abas e Filtros de Pesquisa */}
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-4">
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-slate-100 pb-3">
+      <div className="sticky top-0 z-20 rs-card p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-[#EFEBF7] dark:border-[#2C2540] pb-3">
           {/* Abas */}
           <div className="flex space-x-2">
             <button
               onClick={() => setActiveTab('pendentes')}
               className={`pb-2 px-4 text-sm font-semibold transition-all border-b-2 flex items-center gap-2 ${
                 activeTab === 'pendentes'
-                  ? 'border-blue-600 text-blue-600'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
+                  ? 'border-[#6B21A8] text-[#6B21A8] dark:border-[#C084FC] dark:text-[#E9D5FF]'
+                  : 'border-transparent text-[#6B6782] dark:text-[#A39AB8] hover:text-[#1E1B2E] dark:hover:text-[#F4F1FA]'
               }`}
             >
               <span>Pendentes / Em Rota</span>
-              <span className={`text-xs px-2 py-0.5 rounded-full font-bold ${
-                activeTab === 'pendentes' ? 'bg-blue-100 text-blue-800' : 'bg-slate-100 text-slate-600'
+              <span className={`text-xs px-2 py-0.5 rounded-full font-bold tabular-nums ${
+                activeTab === 'pendentes' ? 'bg-[#F3E8FF] text-[#6B21A8] dark:bg-[#2A223D] dark:text-[#E9D5FF]' : 'bg-[#F5F4F9] text-[#6B6782] dark:bg-[#1E192B] dark:text-[#A39AB8]'
               }`}>
                 {pendentesCount}
               </span>
@@ -475,13 +478,13 @@ export default function OneOffJobs() {
               onClick={() => setActiveTab('concluidos')}
               className={`pb-2 px-4 text-sm font-semibold transition-all border-b-2 flex items-center gap-2 ${
                 activeTab === 'concluidos'
-                  ? 'border-emerald-600 text-emerald-600'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
+                  ? 'border-[#6B21A8] text-[#6B21A8] dark:border-[#C084FC] dark:text-[#E9D5FF]'
+                  : 'border-transparent text-[#6B6782] dark:text-[#A39AB8] hover:text-[#1E1B2E] dark:hover:text-[#F4F1FA]'
               }`}
             >
               <span>Concluídos</span>
-              <span className={`text-xs px-2 py-0.5 rounded-full font-bold ${
-                activeTab === 'concluidos' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'
+              <span className={`text-xs px-2 py-0.5 rounded-full font-bold tabular-nums ${
+                activeTab === 'concluidos' ? 'bg-[#F3E8FF] text-[#6B21A8] dark:bg-[#2A223D] dark:text-[#E9D5FF]' : 'bg-[#F5F4F9] text-[#6B6782] dark:bg-[#1E192B] dark:text-[#A39AB8]'
               }`}>
                 {concluidosCount}
               </span>
@@ -494,7 +497,7 @@ export default function OneOffJobs() {
             <select
               value={selectedEmployeeFilter}
               onChange={(e) => setSelectedEmployeeFilter(e.target.value)}
-              className="text-xs bg-slate-50 border border-slate-200 text-slate-700 rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 w-full md:w-56"
+              className="text-xs bg-[#FAF9FC] dark:bg-[#1E192B] border border-[#DDD6EB] dark:border-[#362E4D] text-[#1E1B2E] dark:text-[#F4F1FA] rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] w-full md:w-56"
             >
               <option value="">Todos os colaboradores</option>
               {employees.map((emp) => (
@@ -508,13 +511,13 @@ export default function OneOffJobs() {
 
         {/* Campo de Busca Rápida */}
         <div className="relative">
-          <Search size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+          <Search size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#948FA8]" />
           <input
             type="text"
             placeholder="Buscar serviço por cliente, endereço ou telefone..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+            className="w-full pl-10 pr-4 py-2 bg-[#FAF9FC] dark:bg-[#1E192B] border border-[#DDD6EB] dark:border-[#362E4D] rounded-lg text-sm text-[#1E1B2E] dark:text-[#F4F1FA] placeholder-[#948FA8] focus:outline-none focus:bg-white dark:focus:bg-[#171321] focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8]"
           />
         </div>
       </div>
@@ -529,32 +532,32 @@ export default function OneOffJobs() {
           return (
             <div
               key={job.id}
-              className={`bg-white rounded-2xl p-6 shadow-sm border transition-all flex flex-col justify-between ${
+              className={`rs-card rs-card-interactive p-6 flex flex-col justify-between ${
                 isFinished 
-                  ? 'border-emerald-200 bg-emerald-50/10' 
+                  ? 'border-emerald-200 dark:border-emerald-800/60' 
                   : isOngoing 
-                    ? 'border-amber-200 bg-amber-50/10' 
-                    : 'border-slate-200 hover:shadow-md'
+                    ? 'border-amber-200 dark:border-amber-800/60' 
+                    : ''
               }`}
             >
               <div>
                 {/* Cabeçalho do Card */}
                 <div className="flex justify-between items-start mb-3 gap-2">
                   <div>
-                    <h3 className="text-lg font-bold text-slate-800 leading-snug">{job.clientName}</h3>
+                    <h3 className="text-lg font-bold text-[#1E1B2E] dark:text-[#F4F1FA] leading-snug">{job.clientName}</h3>
                     <div className="flex items-center gap-2 mt-1">
                       <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold ${
                         isFinished 
-                          ? 'bg-emerald-100 text-emerald-800' 
+                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300' 
                           : isOngoing 
-                            ? 'bg-amber-100 text-amber-800' 
-                            : 'bg-blue-100 text-blue-800'
+                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300' 
+                            : 'bg-[#F3E8FF] text-[#6B21A8] dark:bg-[#2A223D] dark:text-[#E9D5FF]'
                       }`}>
                         {isFinished ? 'Concluído' : isOngoing ? 'Em Atendimento' : 'Pendente'}
                       </span>
 
                       {job.returnDate && (
-                        <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                        <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 px-2 py-0.5 rounded border border-amber-200 dark:border-amber-800/60">
                           Retorno: {formatDateDisplay(job.returnDate)}
                         </span>
                       )}
@@ -567,8 +570,8 @@ export default function OneOffJobs() {
                       onClick={() => handleToggleStatus(job, isFinished ? 'pendente' : 'concluido')}
                       className={`p-1.5 rounded-lg transition-colors ${
                         isFinished
-                          ? 'text-slate-400 hover:text-amber-600 hover:bg-amber-50'
-                          : 'text-slate-400 hover:text-emerald-600 hover:bg-emerald-50'
+                          ? 'text-[#948FA8] hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                          : 'text-[#948FA8] hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
                       }`}
                       title={isFinished ? 'Reabrir serviço como pendente' : 'Marcar serviço como concluído'}
                     >
@@ -577,7 +580,7 @@ export default function OneOffJobs() {
 
                     <button
                       onClick={() => handleOpenEditModal(job)}
-                      className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                      className="p-1.5 text-[#948FA8] hover:text-[#6B21A8] dark:hover:text-[#C4B5FD] hover:bg-[#F5F0FF] dark:hover:bg-[#2A223D] rounded-lg transition-colors"
                       title="Editar serviço avulso"
                     >
                       <Edit size={18} />
@@ -585,7 +588,7 @@ export default function OneOffJobs() {
 
                     <button
                       onClick={() => handleDeleteClick(job.id)}
-                      className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                      className="p-1.5 text-[#948FA8] hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors"
                       title="Excluir serviço avulso"
                     >
                       <Trash2 size={18} />
@@ -594,17 +597,17 @@ export default function OneOffJobs() {
                 </div>
 
                 {/* Detalhes do Serviço */}
-                <div className="space-y-2.5 text-sm text-slate-600 my-4 border-t border-slate-100 pt-3">
+                <div className="space-y-2.5 text-sm text-[#6B6782] dark:text-[#A39AB8] my-4 border-t border-[#EFEBF7] dark:border-[#2C2540] pt-3">
                   {/* Endereço com botão de rota no Google Maps */}
                   <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-start text-xs leading-relaxed text-slate-700">
-                      <MapPin size={15} className="mr-1.5 mt-0.5 text-red-500 shrink-0" />
+                    <div className="flex items-start text-xs leading-relaxed text-[#1E1B2E] dark:text-[#F4F1FA]">
+                      <MapPin size={15} className="mr-1.5 mt-0.5 text-[#6B21A8] dark:text-[#C084FC] shrink-0" />
                       <span>{job.address || 'Endereço não informado'}</span>
                     </div>
                     {job.address && (
                       <button
                         onClick={() => handleOpenMap(job.address)}
-                        className="text-[11px] text-blue-600 hover:text-blue-800 font-semibold flex items-center gap-1 shrink-0 bg-blue-50 px-2 py-0.5 rounded hover:bg-blue-100 transition-colors"
+                        className="text-[11px] text-[#6B21A8] dark:text-[#E9D5FF] hover:text-[#581C87] font-semibold flex items-center gap-1 shrink-0 bg-[#F3E8FF] dark:bg-[#2A223D] px-2 py-0.5 rounded hover:bg-[#E9D5FF] dark:hover:bg-[#382C54] transition-colors"
                         title="Abrir no Google Maps / Waze"
                       >
                         <ExternalLink size={11} /> Mapa
@@ -615,13 +618,13 @@ export default function OneOffJobs() {
                   {/* Telefone com atalho do WhatsApp */}
                   {job.clientPhone && (
                     <div className="flex items-center justify-between text-xs">
-                      <div className="flex items-center text-slate-700">
+                      <div className="flex items-center text-slate-700 dark:text-[#D5CEE8]">
                         <Phone size={14} className="mr-1.5 text-slate-400 shrink-0" />
                         <span>{job.clientPhone}</span>
                       </div>
                       <button
                         onClick={() => handleOpenWhatsApp(job.clientPhone, job.clientName)}
-                        className="text-[11px] text-emerald-700 hover:text-emerald-900 font-semibold flex items-center gap-1 bg-emerald-50 px-2 py-0.5 rounded hover:bg-emerald-100 transition-colors"
+                        className="text-[11px] text-emerald-700 dark:text-emerald-300 hover:text-emerald-900 font-semibold flex items-center gap-1 bg-emerald-50 dark:bg-emerald-950/50 px-2 py-0.5 rounded hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors"
                         title="Enviar mensagem no WhatsApp"
                       >
                         <MessageCircle size={12} /> WhatsApp
@@ -630,41 +633,41 @@ export default function OneOffJobs() {
                   )}
 
                   {/* Data da Visita */}
-                  <div className="flex items-center text-xs text-slate-700">
-                    <Calendar size={14} className="mr-1.5 text-blue-500 shrink-0" />
+                  <div className="flex items-center text-xs text-[#1E1B2E] dark:text-[#F4F1FA]">
+                    <Calendar size={14} className="mr-1.5 text-[#6B21A8] dark:text-[#C084FC] shrink-0" />
                     <span>Data Prevista: <strong>{formatDateDisplay(job.date)}</strong></span>
                   </div>
 
                   {/* Valor Cobrado */}
-                  <div className="flex items-center text-xs text-slate-700">
-                    <DollarSign size={14} className="mr-1.5 text-emerald-600 shrink-0" />
-                    <span>Valor: <strong className="text-emerald-700 text-sm">R$ {job.price.toFixed(2)}</strong></span>
+                  <div className="flex items-center text-xs text-[#1E1B2E] dark:text-[#F4F1FA]">
+                    <DollarSign size={14} className="mr-1.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>Valor: <strong className="text-emerald-700 dark:text-emerald-400 text-sm tabular-nums">R$ {job.price.toFixed(2)}</strong></span>
                   </div>
 
                   {/* Colaborador Responsável */}
-                  <div className="flex items-center text-xs text-slate-700">
-                    <User size={14} className="mr-1.5 text-purple-500 shrink-0" />
+                  <div className="flex items-center text-xs text-[#1E1B2E] dark:text-[#F4F1FA]">
+                    <User size={14} className="mr-1.5 text-[#7C3AED] dark:text-[#C4B5FD] shrink-0" />
                     <span>Técnico: <strong>{assignedEmployee ? assignedEmployee.name : 'Sem colaborador atribuído'}</strong></span>
                   </div>
                 </div>
 
                 {/* Relatório Técnico da Conclusão */}
                 {job.report && (
-                  <div className="mt-3 p-3 bg-slate-50 rounded-xl border border-slate-200/80 text-xs text-slate-700 space-y-2">
-                    <div className="flex items-center gap-1 font-semibold text-slate-800">
-                      <Clock size={12} className="text-emerald-600" />
+                  <div className="mt-3 p-3 bg-[#FAF9FC] rounded-xl border border-[#E6E2F0] text-xs text-[#1E1B2E] space-y-2">
+                    <div className="flex items-center gap-1 font-semibold text-[#2E0B5C]">
+                      <Clock size={12} className="text-[#6B21A8]" />
                       <span>Relatório do Atendimento:</span>
                     </div>
-                    <p className="whitespace-pre-line text-slate-600 italic">"{job.report}"</p>
+                    <p className="whitespace-pre-line text-[#6B6782] italic">"{job.report}"</p>
                     
                     {/* Galeria de Fotos da Piscina Anexadas pelo Técnico */}
                     {(() => {
                       const photos = extractPhotoUrls(job.report);
                       if (photos.length === 0) return null;
                       return (
-                        <div className="pt-2 border-t border-slate-200/60">
-                          <p className="font-semibold text-slate-700 text-[11px] mb-1.5 flex items-center gap-1">
-                            <Camera size={12} className="text-blue-600" /> Fotos da Piscina ({photos.length}):
+                        <div className="pt-2 border-t border-[#EFEBF7]">
+                          <p className="font-semibold text-[#1E1B2E] text-[11px] mb-1.5 flex items-center gap-1">
+                            <Camera size={12} className="text-[#6B21A8]" /> Fotos da Piscina ({photos.length}):
                           </p>
                           <div className="flex flex-wrap gap-2">
                             {photos.map((photoUrl, pIdx) => (
@@ -673,7 +676,7 @@ export default function OneOffJobs() {
                                 href={photoUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="group relative block w-14 h-14 rounded-lg overflow-hidden border border-slate-200 hover:border-blue-500 shadow-sm transition-all"
+                                className="group relative block w-14 h-14 rounded-lg overflow-hidden border border-[#E6E2F0] hover:border-[#6B21A8] shadow-xs transition-all"
                                 title="Clique para abrir e ampliar a foto da piscina"
                               >
                                 <img
@@ -725,16 +728,16 @@ export default function OneOffJobs() {
 
       {/* Modal de Criação / Edição */}
       {isModalOpen && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-2xl p-6 max-w-lg w-full shadow-2xl border border-slate-100">
-            <div className="flex items-center justify-between pb-3 mb-4 border-b border-slate-100">
-              <h2 className="text-xl font-bold text-slate-800">
+        <div className="fixed inset-0 bg-[#1E1B2E]/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-lg w-full shadow-2xl border border-[#E6E2F0]">
+            <div className="flex items-center justify-between pb-3 mb-4 border-b border-[#EFEBF7]">
+              <h2 className="text-xl font-bold text-[#1E1B2E]">
                 {editingJob ? 'Editar Serviço Avulso' : 'Novo Serviço Avulso'}
               </h2>
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 p-1"
+                className="text-[#948FA8] hover:text-[#1E1B2E] p-1"
               >
                 ✕
               </button>
@@ -742,7 +745,7 @@ export default function OneOffJobs() {
 
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-[#1E1B2E] mb-1">
                   Nome do Cliente / Identificação do Local *
                 </label>
                 <input
@@ -751,12 +754,12 @@ export default function OneOffJobs() {
                   placeholder="Ex: João da Silva ou Condomínio Damha Casa 4"
                   value={formData.clientName}
                   onChange={(e) => setFormData({ ...formData, clientName: e.target.value })}
-                  className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none"
+                  className="w-full px-3.5 py-2 border border-[#DDD6EB] rounded-lg text-sm focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-[#1E1B2E] mb-1">
                   Telefone / WhatsApp (Opcional)
                 </label>
                 <input
@@ -764,12 +767,12 @@ export default function OneOffJobs() {
                   placeholder="Ex: 67999999999"
                   value={formData.clientPhone}
                   onChange={(e) => setFormData({ ...formData, clientPhone: e.target.value })}
-                  className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none"
+                  className="w-full px-3.5 py-2 border border-[#DDD6EB] rounded-lg text-sm focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-[#1E1B2E] mb-1">
                   Endereço Completo do Serviço *
                 </label>
                 <textarea
@@ -778,13 +781,13 @@ export default function OneOffJobs() {
                   placeholder="Ex: Rua das Flores, 123 - Bairro Jardim, Campo Grande - MS"
                   value={formData.address}
                   onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-                  className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none resize-none"
+                  className="w-full px-3.5 py-2 border border-[#DDD6EB] rounded-lg text-sm focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none resize-none"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-[#1E1B2E] mb-1">
                     Data da Visita *
                   </label>
                   <input
@@ -792,12 +795,12 @@ export default function OneOffJobs() {
                     type="date"
                     value={formData.date}
                     onChange={(e) => setFormData({ ...formData, date: e.target.value })}
-                    className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none"
+                    className="w-full px-3.5 py-2 border border-[#DDD6EB] rounded-lg text-sm focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-[#1E1B2E] mb-1">
                     Valor Cobrado (R$) *
                   </label>
                   <input
@@ -808,19 +811,19 @@ export default function OneOffJobs() {
                     placeholder="0.00"
                     value={formData.price}
                     onChange={(e) => setFormData({ ...formData, price: e.target.value })}
-                    className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none"
+                    className="w-full px-3.5 py-2 border border-[#DDD6EB] rounded-lg text-sm focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-[#1E1B2E] mb-1">
                   Colaborador Responsável pela Execução
                 </label>
                 <select
                   value={formData.employeeId}
                   onChange={(e) => setFormData({ ...formData, employeeId: e.target.value })}
-                  className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none bg-white"
+                  className="w-full px-3.5 py-2 border border-[#DDD6EB] rounded-lg text-sm focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none bg-white"
                 >
                   <option value="">Sem colaborador atribuído (Aparece para todos na data)</option>
                   {employees.map((emp) => (
@@ -831,18 +834,18 @@ export default function OneOffJobs() {
                 </select>
               </div>
 
-              <div className="flex space-x-3 pt-4 border-t border-slate-100 mt-4">
+              <div className="flex space-x-3 pt-4 border-t border-[#EFEBF7] mt-4">
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}
-                  className="flex-1 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-medium text-sm transition-colors"
+                  className="flex-1 px-4 py-2.5 bg-white border border-[#D8D0E8] hover:bg-[#F5F0FF] text-[#5B21B6] rounded-lg font-semibold text-sm transition-colors"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={loading}
-                  className="flex-1 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold text-sm transition-colors disabled:opacity-50 shadow-sm"
+                  className="flex-1 px-4 py-2.5 bg-[#6B21A8] hover:bg-[#581C87] text-white rounded-lg font-semibold text-sm transition-colors disabled:opacity-50 shadow-xs"
                 >
                   {loading ? 'Salvando...' : editingJob ? 'Salvar Alterações' : 'Criar Serviço'}
                 </button>

@@ -3,6 +3,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { getApiUrl } from '../lib/apiConfig';
 import { sendAstraCallsMessage } from '../lib/whatsapp';
+import { confirmDialog } from '../lib/feedbackBus';
 import { 
   Settings as SettingsIcon, Save, Image, Building, Smartphone, Server, Bell, 
   CheckCircle2, AlertCircle, Send, Volume2, PhoneCall, Copy, Check, Play, Pause, 
@@ -12,6 +13,7 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { requestPushPermissions, sendTestPushNotification } from '../lib/pushNotifications';
 import { getPersistentBusinessData, savePersistentBusinessData, DEFAULT_PIX_KEY, DEFAULT_PIX_RECEIVER } from '../lib/persistentBusinessData';
+import NfseSettingsCard from '../components/NfseSettingsCard';
 
 interface CallRecord {
   id: string;
@@ -399,7 +401,12 @@ export default function Settings() {
   };
 
   const handleStandardizePhones = async () => {
-    if (!confirm('Deseja iniciar a padronização e formatação automática de todos os telefones de clientes no sistema?')) return;
+    const confirmed = await confirmDialog({
+      title: 'Padronizar telefones',
+      message: 'Deseja iniciar a padronização e formatação automática de todos os telefones de clientes no sistema?',
+      confirmLabel: 'Padronizar agora',
+    });
+    if (!confirmed) return;
     setStandardizingPhones(true);
     setStandardizeResult(null);
     try {
@@ -526,7 +533,13 @@ export default function Settings() {
   };
 
   const handleDeleteCall = async (id: string) => {
-    if (!confirm('Deseja realmente excluir este registro de gravação?')) return;
+    const confirmed = await confirmDialog({
+      title: 'Excluir gravação',
+      message: 'Deseja realmente excluir este registro de gravação?',
+      confirmLabel: 'Excluir gravação',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     try {
       // 1. Atualização otimista imediata na interface
       setCallRecords(prev => prev.filter(r => r.id !== id));
@@ -725,16 +738,24 @@ export default function Settings() {
   }
 
   return (
-    <div className="max-w-4xl mx-auto pb-12">
-      <div className="flex items-center mb-6">
-        <SettingsIcon className="text-primary mr-3" size={28} />
-        <h1 className="text-3xl font-bold text-gray-800">Configurações do Sistema</h1>
+    <div className="max-w-5xl mx-auto pb-12 space-y-6">
+      <div className="rs-card overflow-hidden">
+        <div className="h-1.5 bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED]" />
+        <div className="p-5 sm:p-6 flex items-center gap-3.5">
+          <div className="w-11 h-11 rounded-xl bg-[#6B21A8] text-white flex items-center justify-center shadow-xs shrink-0">
+            <SettingsIcon size={22} />
+          </div>
+          <div>
+            <h1 className="text-xl sm:text-2xl font-bold text-[#1E1B2E] dark:text-[#F4F1FA] tracking-tight">Configurações do Sistema</h1>
+            <p className="text-sm text-[#6B6782] dark:text-[#A39AB8]">Gerencie a identidade visual, integrações de WhatsApp, gravações e notificações da RS Piscinas.</p>
+          </div>
+        </div>
       </div>
 
-      <div className="bg-white rounded-xl shadow-md overflow-hidden">
-        <div className="p-6 border-b border-gray-100 bg-gray-50/50">
-          <h2 className="text-xl font-bold text-gray-800">Personalização da Marca</h2>
-          <p className="text-sm text-gray-500 mt-1">
+      <div className="rs-card overflow-hidden">
+        <div className="p-6 border-b border-[#EFEBF7] dark:border-[#2C2540] bg-[#FAF9FC] dark:bg-[#1E192B]">
+          <h2 className="text-lg font-bold text-[#1E1B2E] dark:text-[#F4F1FA]">Personalização da Marca</h2>
+          <p className="text-sm text-[#6B6782] dark:text-[#A39AB8] mt-0.5">
             Personalize como a sua empresa aparece no painel dos seus clientes.
           </p>
         </div>
@@ -742,19 +763,19 @@ export default function Settings() {
         <form onSubmit={handleSave} className="p-6 space-y-6">
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1 flex items-center">
-                <Building size={16} className="mr-2" />
+              <label className="block text-sm font-medium text-[#1E1B2E] mb-1 flex items-center">
+                <Building size={16} className="mr-2 text-[#6B21A8]" />
                 Nome da Empresa
               </label>
               <input
                 type="text"
                 value={companyName}
                 onChange={(e) => setCompanyName(e.target.value)}
-                className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent outline-none transition-all"
-                placeholder="Ex: Minha Empresa"
+                className="w-full p-3 border border-[#DDD6EB] rounded-lg focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none transition-all"
+                placeholder="Ex: RS Piscinas"
               />
-              <p className="text-xs text-gray-500 mt-1">
-                Este nome substituirá o texto "GestãoPro" no portal do cliente.
+              <p className="text-xs text-[#6B6782] mt-1">
+                Este nome aparecerá no cabeçalho do sistema e no portal do cliente.
               </p>
             </div>
 
@@ -912,6 +933,9 @@ export default function Settings() {
         </form>
       </div>
 
+      {/* Emissão de NFS-e Nacional (API Direta do Governo + Cofre Certificado A1) */}
+      <NfseSettingsCard />
+
       {/* Configurações Globais de WhatsApp & Provedor de Mensagens (AstraCalls, Evolution, Meta) */}
       <div className="mt-8 bg-white rounded-xl shadow-md overflow-hidden border-2 border-emerald-500/30">
         <div className="p-6 border-b border-gray-100 bg-gradient-to-r from-emerald-50 to-teal-50/40 flex flex-col sm:flex-row justify-between sm:items-center gap-4">
@@ -927,8 +951,8 @@ export default function Settings() {
                     {waProvider === 'astracalls' ? 'AstraCalls Ativo' : (waProvider === 'evolution' ? 'Evolution API Ativa' : (waProvider === 'meta' ? 'Meta Cloud API Ativa' : 'Link Direto'))}
                   </span>
                 </h2>
-                <p className="text-sm text-gray-600 mt-0.5">
-                  Selecione e configure o motor responsável por enviar relatórios de rotas, cobranças, produtos e mensagens no GestãoPro.
+                <p className="text-sm text-[#6B6782] mt-0.5">
+                  Selecione e configure o motor responsável por enviar relatórios de rotas, cobranças, produtos e mensagens na RS Piscinas.
                 </p>
               </div>
             </div>
@@ -941,9 +965,9 @@ export default function Settings() {
                   type="button"
                   onClick={checkEvolutionStatus}
                   disabled={evolutionStatus.checking}
-                  className="px-3 py-1.5 bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 rounded-lg text-xs font-medium flex items-center gap-1.5 shadow-sm transition-colors"
+                  className="px-3 py-1.5 bg-white border border-[#D8D0E8] text-[#5B21B6] hover:bg-[#F5F0FF] rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
                 >
-                  <RefreshCw size={14} className={evolutionStatus.checking ? 'animate-spin text-blue-600' : ''} />
+                  <RefreshCw size={14} className={evolutionStatus.checking ? 'animate-spin text-[#6B21A8]' : ''} />
                   Testar Conexão
                 </button>
                 <div className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm border ${
@@ -1145,10 +1169,10 @@ export default function Settings() {
                     {astracallsStatus.session?.name || 'WhatsApp Principal'} {astracallsStatus.session?.jid ? `(${astracallsStatus.session.jid.split('@')[0]})` : ''}
                   </p>
                 </div>
-                <div className="p-3 bg-white rounded-lg border border-gray-200">
-                  <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider block mb-0.5">Gravação VoIP</span>
-                  <p className="text-xs font-bold text-blue-700 flex items-center gap-1">
-                    <Mic size={14} className="text-blue-600" />
+                <div className="p-3 bg-white rounded-lg border border-[#E6E2F0]">
+                  <span className="text-[11px] font-semibold text-[#6B6782] uppercase tracking-wider block mb-0.5">Gravação VoIP</span>
+                  <p className="text-xs font-bold text-[#6B21A8] flex items-center gap-1">
+                    <Mic size={14} className="text-[#6B21A8]" />
                     Automática Ativa
                   </p>
                 </div>
@@ -1193,59 +1217,59 @@ export default function Settings() {
 
           {/* Form Fields - Evolution API */}
           {waProvider === 'evolution' && (
-            <div className="p-5 bg-blue-50/40 rounded-xl border border-blue-200 space-y-4">
-              <h3 className="font-bold text-gray-900 text-sm flex items-center gap-2">
-                <Server size={16} className="text-blue-600" />
+            <div className="p-5 bg-[#F5F0FF] rounded-xl border border-[#DDD6EB] space-y-4">
+              <h3 className="font-bold text-[#2E0B5C] text-sm flex items-center gap-2">
+                <Server size={16} className="text-[#6B21A8]" />
                 Parâmetros da Evolution API:
               </h3>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">URL da Evolution API</label>
+                  <label className="block text-xs font-semibold text-[#1E1B2E] mb-1">URL da Evolution API</label>
                   <input
                     type="text"
                     value={evolutionApiUrl}
                     onChange={(e) => setEvolutionApiUrl(e.target.value)}
                     placeholder="https://pool-evolution-api-018.cloud.pageup.dev.br"
-                    className="w-full p-2.5 bg-white border border-gray-300 rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full p-2.5 bg-white border border-[#DDD6EB] rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">Chave Global da API (API Key)</label>
+                  <label className="block text-xs font-semibold text-[#1E1B2E] mb-1">Chave Global da API (API Key)</label>
                   <input
                     type="password"
                     value={evolutionApiKey}
                     onChange={(e) => setEvolutionApiKey(e.target.value)}
                     placeholder="Sua chave da Evolution"
-                    className="w-full p-2.5 bg-white border border-gray-300 rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full p-2.5 bg-white border border-[#DDD6EB] rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">Nome da Instância</label>
+                  <label className="block text-xs font-semibold text-[#1E1B2E] mb-1">Nome da Instância</label>
                   <input
                     type="text"
                     value={evolutionInstanceName}
                     onChange={(e) => setEvolutionInstanceName(e.target.value)}
-                    placeholder="Ex: gestorpro"
-                    className="w-full p-2.5 bg-white border border-gray-300 rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-blue-500"
+                    placeholder="Ex: rspiscinas"
+                    className="w-full p-2.5 bg-white border border-[#DDD6EB] rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8]"
                   />
                 </div>
               </div>
 
               {/* Status & Session Card */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
-                <div className="p-3 bg-white rounded-lg border border-gray-200">
-                  <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider block mb-0.5">Servidor Evolution</span>
-                  <p className="text-xs font-bold text-gray-900 font-mono truncate">{evolutionApiUrl || 'https://pool-evolution-api-018.cloud.pageup.dev.br'}</p>
+                <div className="p-3 bg-white rounded-lg border border-[#E6E2F0]">
+                  <span className="text-[11px] font-semibold text-[#6B6782] uppercase tracking-wider block mb-0.5">Servidor Evolution</span>
+                  <p className="text-xs font-bold text-[#1E1B2E] font-mono truncate">{evolutionApiUrl || 'https://pool-evolution-api-018.cloud.pageup.dev.br'}</p>
                 </div>
-                <div className="p-3 bg-white rounded-lg border border-gray-200">
-                  <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider block mb-0.5">Instância Conectada</span>
-                  <p className="text-xs font-bold text-blue-700 font-mono truncate">{evolutionInstanceName || 'gestorpro'}</p>
+                <div className="p-3 bg-white rounded-lg border border-[#E6E2F0]">
+                  <span className="text-[11px] font-semibold text-[#6B6782] uppercase tracking-wider block mb-0.5">Instância Conectada</span>
+                  <p className="text-xs font-bold text-[#6B21A8] font-mono truncate">{evolutionInstanceName || 'gestorpro'}</p>
                 </div>
-                <div className="p-3 bg-white rounded-lg border border-gray-200">
-                  <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider block mb-0.5">Status de Envio</span>
+                <div className="p-3 bg-white rounded-lg border border-[#E6E2F0]">
+                  <span className="text-[11px] font-semibold text-[#6B6782] uppercase tracking-wider block mb-0.5">Status de Envio</span>
                   <p className="text-xs font-bold flex items-center gap-1.5 text-emerald-700">
                     <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                     {evolutionStatus.online ? 'Online (Pronto para Envios)' : (evolutionStatus.state === 'error' ? 'Erro na Verificação' : 'Verificando...')}
@@ -1454,18 +1478,18 @@ export default function Settings() {
       </div>
 
       {/* Histórico de Chamadas & Player de Gravação de Áudio */}
-      <div className="mt-8 bg-white rounded-xl shadow-md overflow-hidden border-2 border-blue-500/20">
-        <div className="p-6 border-b border-gray-100 bg-gradient-to-r from-blue-50 to-indigo-50/40 flex flex-col sm:flex-row justify-between sm:items-center gap-4">
+      <div className="mt-8 rs-card overflow-hidden">
+        <div className="p-6 border-b border-[#EFEBF7] dark:border-[#2C2540] bg-[#FAF9FC] dark:bg-[#1E192B] flex flex-col sm:flex-row justify-between sm:items-center gap-4">
           <div>
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-md shadow-blue-500/20">
+              <div className="w-10 h-10 rounded-xl bg-[#6B21A8] text-white flex items-center justify-center shadow-xs">
                 <Headphones size={22} />
               </div>
               <div>
-                <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
+                <h2 className="text-lg font-bold text-[#1E1B2E] dark:text-[#F4F1FA] flex items-center gap-2">
                   Histórico de Chamadas & Gravações
                 </h2>
-                <p className="text-sm text-gray-600 mt-0.5">
+                <p className="text-sm text-[#6B6782] dark:text-[#A39AB8] mt-0.5">
                   Escute e audite as gravações de chamadas de voz realizadas entre colaboradores e clientes.
                 </p>
               </div>
@@ -1477,51 +1501,61 @@ export default function Settings() {
               type="button"
               onClick={loadCallHistory}
               disabled={loadingCalls}
-              className="px-3 py-1.5 bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 rounded-lg text-xs font-medium flex items-center gap-1.5 shadow-sm transition-colors"
+              className="px-3.5 py-2 bg-white dark:bg-[#1E192B] border border-[#D8D0E8] dark:border-[#362E4D] text-[#5B21B6] dark:text-[#C4B5FD] hover:bg-[#F5F0FF] dark:hover:bg-[#2A223D] rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
             >
-              <RefreshCw size={14} className={loadingCalls ? 'animate-spin text-blue-600' : ''} />
+              <RefreshCw size={14} className={loadingCalls ? 'animate-spin text-[#6B21A8] dark:text-[#C4B5FD]' : 'text-[#6B21A8] dark:text-[#C4B5FD]'} />
               Atualizar Gravações
             </button>
           </div>
         </div>
 
         {/* Call Summary Metrics */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-6 border-b border-gray-100 bg-gray-50/50">
-          <div className="bg-white p-3.5 rounded-xl border border-gray-200 shadow-sm">
-            <span className="text-xs text-gray-500 font-medium">Total de Ligações</span>
-            <p className="text-xl font-bold text-gray-900 mt-1">{callRecords.length}</p>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-6 border-b border-[#EFEBF7] dark:border-[#2C2540] bg-[#FAF9FC]/60 dark:bg-[#171321]/60">
+          <div className="rs-card rs-card-interactive p-3.5 rounded-xl">
+            <span className="text-xs text-[#6B6782] dark:text-[#A39AB8] font-medium">Total de Ligações</span>
+            <p className="text-xl font-bold text-[#1E1B2E] dark:text-[#F4F1FA] mt-1 tabular-nums">{callRecords.length}</p>
           </div>
-          <div className="bg-white p-3.5 rounded-xl border border-gray-200 shadow-sm">
-            <span className="text-xs text-gray-500 font-medium">Tempo Falado</span>
-            <p className="text-xl font-bold text-blue-600 mt-1">
+          <div className="rs-card rs-card-interactive p-3.5 rounded-xl">
+            <span className="text-xs text-[#6B6782] dark:text-[#A39AB8] font-medium">Tempo Falado</span>
+            <p className="text-xl font-bold text-[#6B21A8] dark:text-[#C4B5FD] mt-1 tabular-nums">
               {formatSecs(callRecords.reduce((acc, c) => acc + (c.duration || 0), 0))}
             </p>
           </div>
-          <div className="bg-white p-3.5 rounded-xl border border-gray-200 shadow-sm">
-            <span className="text-xs text-gray-500 font-medium">Média por Chamada</span>
-            <p className="text-xl font-bold text-emerald-600 mt-1">
+          <div className="rs-card rs-card-interactive p-3.5 rounded-xl">
+            <span className="text-xs text-[#6B6782] dark:text-[#A39AB8] font-medium">Média por Chamada</span>
+            <p className="text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">
               {formatSecs(callRecords.length > 0 ? Math.round(callRecords.reduce((acc, c) => acc + (c.duration || 0), 0) / callRecords.length) : 0)}
             </p>
           </div>
-          <div className="bg-white p-3.5 rounded-xl border border-gray-200 shadow-sm">
-            <span className="text-xs text-gray-500 font-medium">Gravação de Áudio</span>
-            <p className="text-xl font-bold text-indigo-600 mt-1">100% Ativa</p>
+          <div className="rs-card rs-card-interactive p-3.5 rounded-xl">
+            <span className="text-xs text-[#6B6782] dark:text-[#A39AB8] font-medium">Gravação de Áudio</span>
+            <p className="text-xl font-bold text-[#7C3AED] dark:text-[#C4B5FD] mt-1">100% Ativa</p>
           </div>
         </div>
 
         {/* Audio Recordings List & Player */}
         <div className="p-6">
           {loadingCalls ? (
-            <div className="py-12 text-center text-gray-500 flex flex-col items-center gap-2">
-              <RefreshCw size={24} className="animate-spin text-blue-600" />
-              <p className="text-sm">Carregando gravações de chamadas...</p>
+            <div className="space-y-3" aria-label="Carregando gravações de chamadas">
+              {[0, 1, 2].map((idx) => (
+                <div key={idx} className="p-4 rounded-xl border border-[#EFEBF7] dark:border-[#2C2540] flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3 flex-1">
+                    <div className="w-10 h-10 rounded-full rs-skeleton shrink-0" />
+                    <div className="space-y-2 flex-1 max-w-sm">
+                      <div className="h-4 w-44 rounded rs-skeleton" />
+                      <div className="h-3 w-32 rounded rs-skeleton" />
+                    </div>
+                  </div>
+                  <div className="h-8 w-24 rounded-lg rs-skeleton" />
+                </div>
+              ))}
             </div>
           ) : callRecords.length === 0 ? (
-            <div className="py-12 text-center bg-gray-50 rounded-2xl border border-dashed border-gray-300">
-              <Headphones size={36} className="mx-auto text-gray-400 mb-2" />
-              <p className="text-sm font-semibold text-gray-700">Nenhuma gravação registrada ainda</p>
-              <p className="text-xs text-gray-500 mt-1">
-                As chamadas realizadas através dos botões de ligação (📞) aparecerão aqui automaticamente com o áudio completo gravado.
+            <div className="py-12 text-center bg-[#FAF9FC] dark:bg-[#1E192B] rounded-2xl border border-dashed border-[#DDD6EB] dark:border-[#362E4D]">
+              <Headphones size={36} className="mx-auto text-[#948FA8] mb-2" />
+              <p className="text-sm font-semibold text-[#1E1B2E] dark:text-[#F4F1FA]">Nenhuma gravação registrada ainda</p>
+              <p className="text-xs text-[#6B6782] dark:text-[#A39AB8] mt-1">
+                As chamadas realizadas através dos botões de ligação aparecerão aqui automaticamente com o áudio completo gravado.
               </p>
             </div>
           ) : (
@@ -1541,8 +1575,8 @@ export default function Settings() {
                     key={record.id}
                     className={`p-4 rounded-xl border transition-all duration-200 ${
                       isThisPlaying 
-                        ? 'bg-blue-50/70 border-blue-300 ring-2 ring-blue-500/20 shadow-md' 
-                        : 'bg-white border-gray-200 hover:border-blue-200 hover:shadow-sm'
+                        ? 'bg-[#F5F0FF] border-[#C084FC] ring-2 ring-[#6B21A8]/15 shadow-sm' 
+                        : 'bg-white border-[#E6E2F0] hover:border-[#D8D0E8] hover:shadow-xs'
                     }`}
                   >
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1551,10 +1585,10 @@ export default function Settings() {
                         <button
                           type="button"
                           onClick={() => togglePlayRecording(record)}
-                          className={`w-11 h-11 rounded-full flex items-center justify-center transition-all shrink-0 shadow-sm ${
+                          className={`w-11 h-11 rounded-full flex items-center justify-center transition-all shrink-0 shadow-xs ${
                             isThisPlaying 
-                              ? 'bg-blue-600 text-white animate-pulse' 
-                              : 'bg-blue-100 text-blue-700 hover:bg-blue-200'
+                              ? 'bg-[#6B21A8] text-white animate-pulse' 
+                              : 'bg-[#F3E8FF] text-[#6B21A8] hover:bg-[#E9D5FF]'
                           }`}
                           title={isThisPlaying ? 'Pausar Gravação' : 'Ouvir Gravação'}
                         >
@@ -1563,12 +1597,12 @@ export default function Settings() {
 
                         <div>
                           <div className="flex items-center gap-2">
-                            <span className="font-bold text-gray-900 text-sm">{record.client_name}</span>
+                            <span className="font-bold text-[#1E1B2E] text-sm">{record.client_name}</span>
                             <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
                               Chamada Finalizada
                             </span>
                           </div>
-                          <div className="flex items-center gap-3 text-xs text-gray-500 mt-0.5">
+                          <div className="flex items-center gap-3 text-xs text-[#6B6782] mt-0.5">
                             <span className="flex items-center gap-1">
                               <User size={12} /> {record.caller_name || 'Colaborador'}
                             </span>
@@ -1577,7 +1611,7 @@ export default function Settings() {
                               <Clock size={12} /> {formattedDate}
                             </span>
                             <span>•</span>
-                            <span className="font-semibold text-gray-700 font-mono">
+                            <span className="font-semibold text-[#1E1B2E] font-mono">
                               ⏱️ {formatSecs(record.duration || 0)}
                             </span>
                           </div>
@@ -1590,7 +1624,7 @@ export default function Settings() {
                           <button
                             type="button"
                             onClick={() => setPlaySpeed(playSpeed === 1 ? 1.5 : (playSpeed === 1.5 ? 2 : 1))}
-                            className="px-2 py-1 bg-white border border-blue-300 rounded text-xs font-bold text-blue-700 shadow-sm"
+                            className="px-2 py-1 bg-white border border-[#D8B4FE] rounded text-xs font-bold text-[#6B21A8] shadow-xs"
                             title="Velocidade de Reprodução"
                           >
                             {playSpeed}x
@@ -1600,7 +1634,7 @@ export default function Settings() {
                           href={record.recording_url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="p-2 text-gray-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                          className="p-2 text-[#6B6782] hover:text-[#6B21A8] hover:bg-[#F5F0FF] rounded-lg transition-colors"
                           title="Abrir no Servidor AstraCalls"
                         >
                           <Download size={16} />
@@ -1608,7 +1642,7 @@ export default function Settings() {
                         <button
                           type="button"
                           onClick={() => handleDeleteCall(record.id)}
-                          className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                          className="p-2 text-[#948FA8] hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
                           title="Excluir Registro"
                         >
                           <Trash2 size={16} />
@@ -1618,22 +1652,22 @@ export default function Settings() {
 
                     {/* Interactive Player Timeline Bar */}
                     {isThisPlaying && (
-                      <div className="mt-3 pt-3 border-t border-blue-200/60 animate-fadeIn">
+                      <div className="mt-3 pt-3 border-t border-[#E6E2F0] animate-fadeIn">
                         <div className="flex items-center gap-3">
-                          <span className="text-[11px] font-mono font-medium text-blue-700">
+                          <span className="text-[11px] font-mono font-medium text-[#6B21A8]">
                             {formatSecs(Math.round(((record.duration || 30) * playProgress) / 100))}
                           </span>
-                          <div className="flex-1 relative h-2 bg-blue-200/60 rounded-full overflow-hidden">
+                          <div className="flex-1 relative h-2 bg-[#E9D5FF] rounded-full overflow-hidden">
                             <div 
-                              className="h-full bg-gradient-to-r from-blue-500 to-indigo-600 rounded-full transition-all duration-150"
+                              className="h-full bg-gradient-to-r from-[#581C87] to-[#7C3AED] rounded-full transition-all duration-150"
                               style={{ width: `${playProgress}%` }}
                             />
                           </div>
-                          <span className="text-[11px] font-mono font-medium text-gray-500">
+                          <span className="text-[11px] font-mono font-medium text-[#6B6782]">
                             {formatSecs(record.duration || 30)}
                           </span>
                         </div>
-                        <div className="flex items-center justify-between text-[11px] text-blue-700 mt-1 font-medium">
+                        <div className="flex items-center justify-between text-[11px] text-[#6B21A8] mt-1 font-medium">
                           <span className="flex items-center gap-1">
                             <Activity size={12} className="animate-pulse" />
                             Reproduzindo áudio da gravação AstraCalls...
@@ -1811,10 +1845,10 @@ export default function Settings() {
                 </p>
                 <div className="text-amber-800 mt-2 text-xs space-y-1.5 leading-relaxed">
                   <p>
-                    <strong>1. Bateria Sem Restrições:</strong> Vá em <em>Configurações do Android &gt; Aplicativos &gt; GestãoPro &gt; Bateria</em> e selecione <strong>"Sem Restrições" / "Não Otimizado"</strong>. Isso impede que o sistema congele o aplicativo quando a tela for bloqueada ou apagada.
+                    <strong>1. Bateria Sem Restrições:</strong> Vá em <em>Configurações do Android &gt; Aplicativos &gt; RS Piscinas &gt; Bateria</em> e selecione <strong>"Sem Restrições" / "Não Otimizado"</strong>. Isso impede que o sistema congele o aplicativo quando a tela for bloqueada ou apagada.
                   </p>
                   <p>
-                    <strong>2. Notificações na Tela de Bloqueio:</strong> Em <em>Configurações &gt; Aplicativos &gt; GestãoPro &gt; Notificações</em>, garanta que <strong>"Exibir na tela de bloqueio"</strong> e <strong>"Permitir som e vibração"</strong> estejam ativados.
+                    <strong>2. Notificações na Tela de Bloqueio:</strong> Em <em>Configurações &gt; Aplicativos &gt; RS Piscinas &gt; Notificações</em>, garanta que <strong>"Exibir na tela de bloqueio"</strong> e <strong>"Permitir som e vibração"</strong> estejam ativados.
                   </p>
                   <p>
                     <strong>3. Início Automático (Xiaomi, Redmi, Samsung, Poco, Realme):</strong> Ative a opção <strong>"Início Automático" (Auto-start)</strong> e desative a <strong>"Economia de bateria MIUI/OneUI"</strong> para o aplicativo.
@@ -1825,8 +1859,8 @@ export default function Settings() {
           </div>
 
           {testResult && (
-            <div className="p-4 bg-blue-50 border border-blue-200 rounded-xl text-blue-900 text-sm flex items-center">
-              <Bell className="mr-2.5 text-blue-600 shrink-0" size={18} />
+            <div className="p-4 bg-[#F5F0FF] border border-[#DDD6EB] rounded-xl text-[#2E0B5C] text-sm flex items-center">
+              <Bell className="mr-2.5 text-[#6B21A8] shrink-0" size={18} />
               <span>{testResult}</span>
             </div>
           )}

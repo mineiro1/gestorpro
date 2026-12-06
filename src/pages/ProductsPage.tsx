@@ -4,6 +4,8 @@ import { supabase } from '../lib/supabase';
 import { Package, Send, Settings, Plus, Trash2, X, Save, Search, CheckCircle, RefreshCw } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { openWhatsApp, sendEvolutionMessage, sendMetaMessage, sendAstraCallsMessage, getEffectiveWhatsAppProvider, resolveAdminWhatsAppSettings } from '../lib/whatsapp';
+import { GenericPageSkeleton } from '../components/SkeletonLoaders';
+import { listPartnerStores, type PartnerStore } from '../lib/partnersApi';
 
 const PREDEFINED_PRODUCTS = [
   'Balde de Cloro 10kg',
@@ -43,6 +45,7 @@ export default function ProductsPage() {
   const [customProducts, setCustomProducts] = useState<{name: string, defaultUnit: string}[]>([]);
   const [sendingMessage, setSendingMessage] = useState(false);
   const [waSettings, setWaSettings] = useState<any>(null);
+  const [partnerStoresList, setPartnerStoresList] = useState<PartnerStore[]>([]);
   const [showPartnerModal, setShowPartnerModal] = useState(false);
   const [selectedPartners, setSelectedPartners] = useState<string[]>([]);
   const [lastSentData, setLastSentData] = useState<{ client: any, products: SupplyItem[] } | null>(null);
@@ -80,6 +83,13 @@ export default function ProductsPage() {
       const resolved = await resolveAdminWhatsAppSettings(selectedClient?.admin_id, userProfile);
       if (resolved && Object.keys(resolved).length > 0) {
         setWaSettings(resolved);
+      }
+      try {
+        const stores = await listPartnerStores();
+        setPartnerStoresList(stores);
+      } catch {
+        const legacy = resolved?.partnerStores || (userProfile?.whatsappSettings as any)?.partnerStores || [];
+        setPartnerStoresList(Array.isArray(legacy) ? legacy : []);
       }
     };
     if (userProfile || selectedClient) fetchSettings();
@@ -187,7 +197,7 @@ export default function ProductsPage() {
 
     const effectiveProvider = getEffectiveWhatsAppProvider(settings);
     const companyName = settings?.companyName || 'nossa empresa';
-    const partnerStores = settings?.partnerStores || [];
+    const partnerStores = partnerStoresList.length > 0 ? partnerStoresList : (settings?.partnerStores || []);
     
     const storesToSend = partnerStores.filter((p: any) => selectedPartners.includes(p.phone));
     
@@ -266,7 +276,7 @@ export default function ProductsPage() {
     }
 
     const effectiveProvider = getEffectiveWhatsAppProvider(settings);
-    const partnerStores = settings?.partnerStores || [];
+    const partnerStores = partnerStoresList.length > 0 ? partnerStoresList : (settings?.partnerStores || []);
     
     setLastSentData({ client: selectedClient, products: selected });
     
@@ -311,70 +321,76 @@ export default function ProductsPage() {
   };
 
   if (loading) {
-    return <div className="p-8">Carregando...</div>;
+    return <GenericPageSkeleton rows={5} />;
   }
 
   return (
-    <div className="max-w-4xl mx-auto pb-12">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 space-y-4 sm:space-y-0">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-800 flex items-center">
-            <Package className="mr-2" /> Produtos / Insumos
-          </h1>
-          <p className="text-gray-600">Pesquise o cliente e selecione os produtos necessários.</p>
-        </div>
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => fetchClients(true)}
-            disabled={isRefreshing}
-            className="flex items-center justify-center bg-white border border-gray-200 text-gray-700 px-3.5 py-2 rounded-lg hover:bg-gray-50 active:bg-gray-100 transition-all shadow-sm font-medium text-sm shrink-0 disabled:opacity-60"
-            title="Atualizar lista de clientes e estoque"
-          >
-            <RefreshCw size={17} className={`mr-1.5 text-primary ${isRefreshing ? 'animate-spin' : ''}`} />
-            <span>{isRefreshing ? 'Atualizando...' : 'Atualizar'}</span>
-          </button>
-          <button 
-            onClick={() => setIsManaging(true)}
-            className="flex items-center text-sm bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-2 rounded-lg transition-colors font-medium"
-          >
-            <Settings size={16} className="mr-2" />
-            Gerenciar Estoque
-          </button>
+    <div className="max-w-5xl mx-auto pb-12 space-y-6">
+      <div className="rs-card overflow-hidden">
+        <div className="h-1.5 bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED]" />
+        <div className="p-5 sm:p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-[#6B21A8] text-white flex items-center justify-center shadow-xs shrink-0">
+              <Package size={22} />
+            </div>
+            <div>
+              <h1 className="text-xl sm:text-2xl font-bold text-[#1E1B2E] dark:text-[#F4F1FA] tracking-tight">Produtos / Insumos</h1>
+              <p className="text-sm text-[#6B6782] dark:text-[#A89EC0]">Pesquise o cliente e selecione os produtos necessários.</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <button
+              onClick={() => fetchClients(true)}
+              disabled={isRefreshing}
+              className="flex items-center justify-center bg-white dark:bg-[#1E1631] border border-[#D8D0E8] dark:border-[#342754] text-[#5B21B6] dark:text-[#D8B4FE] px-3.5 py-2 rounded-lg hover:bg-[#F5F0FF] dark:hover:bg-[#2A1D47] transition-all font-semibold text-sm shrink-0 disabled:opacity-60 cursor-pointer"
+              title="Atualizar lista de clientes e estoque"
+            >
+              <RefreshCw size={16} className={`mr-1.5 text-[#6B21A8] dark:text-[#C084FC] ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span>{isRefreshing ? 'Atualizando...' : 'Atualizar'}</span>
+            </button>
+            <button 
+              onClick={() => setIsManaging(true)}
+              className="flex items-center text-sm bg-[#6B21A8] hover:bg-[#581C87] text-white px-4 py-2 rounded-lg transition-colors font-semibold shadow-xs cursor-pointer"
+            >
+              <Settings size={16} className="mr-2" />
+              Gerenciar Estoque
+            </button>
+          </div>
         </div>
       </div>
 
       {!selectedClient ? (
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6 mb-6">
-          <label className="block text-sm font-medium text-gray-700 mb-2">Selecionar Cliente</label>
+        <div className="rs-card p-6 mb-6">
+          <label className="block text-xs font-bold uppercase tracking-wider text-[#6B6782] dark:text-[#A89EC0] mb-2">Selecionar Cliente</label>
           <div className="relative mb-4">
-            <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-              <Search size={18} className="text-gray-400" />
+            <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none">
+              <Search size={18} className="text-[#948FA8]" />
             </div>
             <input
               type="text"
               placeholder="Buscar cliente por nome ou telefone..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-10 pr-4 py-3 border border-gray-300 rounded-lg focus:ring-primary focus:border-primary outline-none"
+              className="w-full pl-10 pr-4 py-2.5 bg-[#FAF9FC] border border-[#DDD6EB] rounded-lg text-sm text-[#1E1B2E] placeholder-[#948FA8] focus:bg-white focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none"
             />
           </div>
           
-          <div className="max-h-96 overflow-y-auto border border-gray-100 rounded-lg">
+          <div className="max-h-96 overflow-y-auto border border-[#EFEBF7] rounded-xl">
             {filteredClients.length > 0 ? (
               filteredClients.map(c => (
                 <div 
                   key={c.id} 
                   onClick={() => setSelectedClient(c)}
-                  className="p-3 border-b border-gray-100 hover:bg-gray-50 cursor-pointer flex justify-between items-center transition-colors"
+                  className="p-3.5 border-b border-[#EFEBF7] hover:bg-[#FAF8FF] cursor-pointer flex justify-between items-center transition-colors"
                 >
                   <div>
-                    <div className="font-medium text-gray-800">{c.name}</div>
-                    {(isAdmin || isManager) && <div className="text-sm text-gray-500">{c.phone}</div>}
+                    <div className="font-semibold text-[#1E1B2E]">{c.name}</div>
+                    {(isAdmin || isManager) && <div className="text-xs text-[#6B6782] mt-0.5">{c.phone}</div>}
                   </div>
                 </div>
               ))
             ) : (
-              <div className="p-6 text-center text-gray-500">Nenhum cliente encontrado</div>
+              <div className="p-6 text-center text-[#6B6782]">Nenhum cliente encontrado</div>
             )}
           </div>
         </div>
@@ -543,7 +559,7 @@ export default function ProductsPage() {
               </p>
               
               <div className="space-y-3">
-                {(waSettings?.partnerStores || (userProfile?.whatsappSettings as any)?.partnerStores || []).map((store: any, idx: number) => (
+                {(partnerStoresList.length > 0 ? partnerStoresList : (waSettings?.partnerStores || (userProfile?.whatsappSettings as any)?.partnerStores || [])).map((store: any, idx: number) => (
                   <label key={idx} className="flex items-center p-3 border border-gray-200 rounded-lg cursor-pointer hover:bg-gray-50 transition-colors">
                     <input
                       type="checkbox"

@@ -1225,12 +1225,12 @@ export function ChatModal({ isOpen, onClose, visit, client, waSettings }: any) {
                   <div 
                     className={`max-w-[80%] rounded-2xl px-3.5 py-2.5 shadow-sm ${
                       msg.sender_type === 'tech' 
-                        ? 'bg-sky-600 text-white rounded-br-xs' 
-                        : 'bg-white text-slate-900 border border-slate-200 rounded-bl-xs font-medium'
+                        ? 'bg-[#6B21A8] text-white rounded-br-xs' 
+                        : 'bg-white text-[#1E1B2E] border border-[#E6E2F0] rounded-bl-xs font-medium'
                     }`}
                   >
                     {senderDisplayName && (
-                      <div className={`text-[10px] font-bold mb-1 ${msg.sender_type === 'tech' ? 'text-sky-200' : 'text-sky-700'}`}>
+                      <div className={`text-[10px] font-bold mb-1 ${msg.sender_type === 'tech' ? 'text-[#E9D5FF]' : 'text-[#6B21A8]'}`}>
                         {senderDisplayName}
                       </div>
                     )}
@@ -1260,7 +1260,7 @@ export function ChatModal({ isOpen, onClose, visit, client, waSettings }: any) {
                       <p className={`text-sm whitespace-pre-wrap ${msg.sender_type === 'tech' ? 'text-white' : 'text-slate-900 font-medium'}`}>{msg.content}</p>
                     )}
                     
-                    <div className={`text-[10px] mt-1 flex items-center gap-1 ${msg.sender_type === 'tech' ? 'text-sky-200 justify-end' : 'text-slate-400 justify-start'}`}>
+                    <div className={`text-[10px] mt-1 flex items-center gap-1 ${msg.sender_type === 'tech' ? 'text-[#E9D5FF] justify-end' : 'text-[#948FA8] justify-start'}`}>
                       <span>{new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                       {msg.sender_type === 'tech' && (
                         <MessageStatus
@@ -1279,21 +1279,21 @@ export function ChatModal({ isOpen, onClose, visit, client, waSettings }: any) {
         </div>
 
         {/* Input & Quick Actions Footer */}
-        <div className="p-4 bg-white border-t border-gray-100 rounded-b-xl shrink-0">
+        <div className="p-4 bg-white border-t border-[#EFEBF7] rounded-b-xl shrink-0">
           {/* Respostas Rápidas */}
           {!isRecording && (
             <div className="flex gap-2 mb-3 overflow-x-auto pb-1 scrollbar-hide">
               <button 
                 onClick={() => handleSendMessage("Olá, estou indo realizar a limpeza da sua piscina.")} 
                 disabled={sendMutation.isPending}
-                className="whitespace-nowrap px-3 py-1.5 bg-blue-50 text-blue-700 text-xs font-semibold rounded-full hover:bg-blue-100 transition-colors disabled:opacity-50"
+                className="whitespace-nowrap px-3 py-1.5 bg-[#F3E8FF] text-[#6B21A8] text-xs font-semibold rounded-full hover:bg-[#E9D5FF] transition-colors disabled:opacity-50"
               >
                 🚗 Estou a caminho
               </button>
               <button 
                 onClick={() => handleSendMessage("Cheguei, estou aguardando aqui na frente")} 
                 disabled={sendMutation.isPending}
-                className="whitespace-nowrap px-3 py-1.5 bg-blue-50 text-blue-700 text-xs font-semibold rounded-full hover:bg-blue-100 transition-colors disabled:opacity-50"
+                className="whitespace-nowrap px-3 py-1.5 bg-[#F3E8FF] text-[#6B21A8] text-xs font-semibold rounded-full hover:bg-[#E9D5FF] transition-colors disabled:opacity-50"
               >
                 📍 Cheguei
               </button>
@@ -1410,7 +1410,7 @@ export function ChatModal({ isOpen, onClose, visit, client, waSettings }: any) {
                 }}
                 placeholder={selectedMedia ? "Adicione uma legenda opcional..." : "Digite uma mensagem..."}
                 disabled={sendMutation.isPending}
-                className="flex-1 bg-slate-100 border border-slate-200 text-slate-900 placeholder-slate-400 focus:bg-white focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 rounded-full px-4 py-2 text-sm transition-all disabled:bg-gray-50"
+                className="flex-1 bg-[#F5F4F9] border border-[#DDD6EB] text-[#1E1B2E] placeholder-[#948FA8] focus:bg-white focus:border-[#6B21A8] focus:ring-2 focus:ring-[#6B21A8]/20 rounded-full px-4 py-2 text-sm transition-all disabled:bg-gray-50"
               />
 
               {/* Botão de Envio */}

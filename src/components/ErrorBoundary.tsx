@@ -1,4 +1,4 @@
-import React, { Component, ErrorInfo, ReactNode } from 'react';
+import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle } from 'lucide-react';
 
 interface Props {
@@ -27,31 +27,30 @@ export class ErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center p-4">
-          <div className="bg-white p-8 rounded-xl shadow-lg max-w-md w-full text-center">
+        <div className="min-h-screen bg-[#F5F4F9] dark:bg-[#0F0A1A] flex flex-col items-center justify-center p-4">
+          <div className="rs-card p-8 max-w-md w-full text-center">
             <AlertTriangle className="w-16 h-16 text-red-500 mx-auto mb-4" />
-            <h2 className="text-xl font-bold text-gray-900 mb-2">Ops, algo deu errado!</h2>
-            <p className="text-gray-600 mb-6">
+            <h2 className="text-xl font-bold text-[#1E1B2E] dark:text-[#F4F1FA] mb-2">Ops, algo deu errado!</h2>
+            <p className="text-[#6B6782] dark:text-[#A89EC0] mb-6">
               Ocorreu um erro inesperado no aplicativo. Tente limpar o cache do seu aplicativo ou recarregar a página.
             </p>
-            <div className="bg-gray-100 p-4 rounded-lg text-left overflow-auto text-xs text-red-600 mb-6 max-h-32">
+            <div className="bg-[#FAF9FC] dark:bg-[#1E1631] border border-[#E6E2F0] dark:border-[#2E2348] p-4 rounded-lg text-left overflow-auto text-xs text-red-600 dark:text-red-400 mb-6 max-h-32">
               {this.state.error?.message || 'Erro desconhecido'}
             </div>
             <button
               onClick={() => {
-                // Clear all local storage and cache, then reload
                 localStorage.clear();
                 sessionStorage.clear();
                 if ('serviceWorker' in navigator) {
                   navigator.serviceWorker.getRegistrations().then(function(registrations) {
-                    for(let registration of registrations) {
+                    for (const registration of registrations) {
                       registration.unregister();
                     }
                   });
                 }
                 window.location.reload();
               }}
-              className="w-full py-3 px-4 bg-primary text-white rounded-lg font-medium hover:bg-primary-light transition-colors"
+              className="w-full py-3 px-4 bg-[#6B21A8] text-white rounded-lg font-semibold hover:bg-[#581C87] transition-colors"
             >
               Limpar Cache e Recarregar
             </button>

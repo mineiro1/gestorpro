@@ -109,92 +109,95 @@ export default function Register() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 bg-gradient-to-b from-slate-900 via-slate-900 to-slate-950 flex items-center justify-center p-4 relative overflow-hidden">
-      {/* Ambient Glow */}
-      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[500px] h-[500px] bg-sky-500/10 rounded-full blur-3xl pointer-events-none" />
+    <div className="min-h-screen bg-gradient-to-br from-[#2E0B5C] via-[#3B0F73] to-[#200544] flex items-center justify-center p-4 relative overflow-hidden">
+      {/* Subtle Ambient Glow */}
+      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[500px] h-[500px] bg-[#7C3AED]/20 rounded-full blur-3xl pointer-events-none" />
 
-      <div className="max-w-md w-full bg-slate-900/90 backdrop-blur-md rounded-3xl shadow-2xl p-8 sm:p-10 border border-slate-800 relative z-10">
-        <div className="text-center mb-8 flex flex-col items-center">
-          <Link to="/" className="inline-block transition-transform hover:scale-105">
-            <img 
-              src={RS_LOGO_BASE64} 
-              alt="RS Piscinas Logo" 
-              className="w-24 h-24 mb-2 object-contain drop-shadow-lg" 
-            />
-          </Link>
-          <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-            Criar <span className="text-sky-400">Conta</span>
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-400 mt-1">Cadastro de Administrador / Empresa</p>
-        </div>
-
-        {error && (
-          <div className="bg-red-950/40 border border-red-900/50 text-red-300 p-3.5 rounded-xl mb-6 text-xs sm:text-sm font-medium flex items-center gap-2">
-            <span>⚠️</span>
-            <span>{error}</span>
-          </div>
-        )}
-
-        <form onSubmit={handleRegister} className="space-y-4 sm:space-y-5">
-          <div>
-            <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1.5">
-              Nome Completo
-            </label>
-            <input
-              type="text"
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="w-full px-4 py-3 border border-slate-700 rounded-xl focus:ring-2 focus:ring-sky-500/30 focus:border-sky-400 outline-none transition-all text-white placeholder-slate-500 bg-slate-950/80 focus:bg-slate-950 text-sm"
-              placeholder="Seu nome"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1.5">
-              Número de Telefone (WhatsApp)
-            </label>
-            <input
-              type="text"
-              required
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              className="w-full px-4 py-3 border border-slate-700 rounded-xl focus:ring-2 focus:ring-sky-500/30 focus:border-sky-400 outline-none transition-all text-white placeholder-slate-500 bg-slate-950/80 focus:bg-slate-950 text-sm"
-              placeholder="(67) 99249-9469"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1.5">
-              Senha
-            </label>
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-4 py-3 border border-slate-700 rounded-xl focus:ring-2 focus:ring-sky-500/30 focus:border-sky-400 outline-none transition-all text-white placeholder-slate-500 bg-slate-950/80 focus:bg-slate-950 text-sm"
-              placeholder="••••••••"
-            />
-          </div>
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full bg-emerald-600 hover:bg-emerald-500 text-white py-3.5 px-4 rounded-xl font-extrabold transition-all duration-200 shadow-lg shadow-emerald-600/25 hover:shadow-emerald-500/35 disabled:opacity-50 disabled:cursor-not-allowed text-sm sm:text-base cursor-pointer mt-2"
-          >
-            {loading ? 'Criando...' : 'Criar Conta'}
-          </button>
-        </form>
-
-        <div className="mt-8 pt-6 border-t border-slate-800 text-center">
-          <p className="text-xs sm:text-sm text-slate-400">
-            Já tem uma conta?{' '}
-            <Link to="/login" className="text-sky-400 font-bold hover:underline">
-              Fazer Login
+      <div className="max-w-md w-full bg-white rounded-3xl shadow-2xl border border-[#E6E2F0] overflow-hidden relative z-10">
+        <div className="h-1.5 bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED]" />
+        <div className="p-8 sm:p-10">
+          <div className="text-center mb-8 flex flex-col items-center">
+            <Link to="/" className="inline-block transition-transform hover:scale-105">
+              <img 
+                src={RS_LOGO_BASE64} 
+                alt="RS Piscinas Logo" 
+                className="w-20 h-20 mb-3 object-contain drop-shadow-sm" 
+              />
             </Link>
-          </p>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1E1B2E] tracking-tight">
+              Criar <span className="text-[#6B21A8]">Conta</span>
+            </h1>
+            <p className="text-xs sm:text-sm text-[#6B6782] mt-1">Cadastro de Administrador / RS Piscinas</p>
+          </div>
+
+          {error && (
+            <div className="bg-red-50 border border-red-200 text-red-700 p-3.5 rounded-xl mb-6 text-xs sm:text-sm font-medium flex items-center gap-2">
+              <span>⚠️</span>
+              <span>{error}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleRegister} className="space-y-4 sm:space-y-5">
+            <div>
+              <label className="block text-xs font-bold text-[#6B6782] uppercase tracking-wider mb-1.5">
+                Nome Completo
+              </label>
+              <input
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="w-full px-4 py-3 border border-[#D8D0E8] rounded-xl focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none transition-all text-[#1E1B2E] placeholder-[#948FA8] bg-[#FAF9FC] focus:bg-white text-sm"
+                placeholder="Seu nome"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-[#6B6782] uppercase tracking-wider mb-1.5">
+                Número de Telefone (WhatsApp)
+              </label>
+              <input
+                type="text"
+                required
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                className="w-full px-4 py-3 border border-[#D8D0E8] rounded-xl focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none transition-all text-[#1E1B2E] placeholder-[#948FA8] bg-[#FAF9FC] focus:bg-white text-sm"
+                placeholder="(67) 99249-9469"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-[#6B6782] uppercase tracking-wider mb-1.5">
+                Senha
+              </label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full px-4 py-3 border border-[#D8D0E8] rounded-xl focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none transition-all text-[#1E1B2E] placeholder-[#948FA8] bg-[#FAF9FC] focus:bg-white text-sm"
+                placeholder="••••••••"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full bg-[#6B21A8] hover:bg-[#581C87] text-white py-3.5 px-4 rounded-xl font-bold transition-all duration-200 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed text-sm sm:text-base cursor-pointer mt-2"
+            >
+              {loading ? 'Criando...' : 'Criar Conta'}
+            </button>
+          </form>
+
+          <div className="mt-8 pt-6 border-t border-[#EFEBF7] text-center">
+            <p className="text-xs sm:text-sm text-[#6B6782]">
+              Já tem uma conta?{' '}
+              <Link to="/login" className="text-[#6B21A8] font-bold hover:underline">
+                Fazer Login
+              </Link>
+            </p>
+          </div>
         </div>
       </div>
     </div>

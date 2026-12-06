@@ -4,6 +4,7 @@ import { MessageCircle } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { jsPDF } from 'jspdf';
+import { confirmDialog } from '../lib/feedbackBus';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Share2, FileText, Map, Camera, CheckCircle, MapPin, Image as ImageIcon, 
@@ -22,6 +23,8 @@ import { fetchWeatherData, WeatherData } from '../lib/weatherService';
 import EmployeeMap from '../components/EmployeeMap';
 import exifr from 'exifr';
 import { getPersistentBusinessData, savePersistentBusinessData, deletePersistentSecurityNote } from '../lib/persistentBusinessData';
+import { RoutesSkeleton } from '../components/SkeletonLoaders';
+import { ClientPoolPreference, listClientPoolPreferences } from '../lib/nfseApi';
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 
@@ -77,11 +80,21 @@ export default function RoutesPage() {
     const todayStr = new Date().toISOString().split('T')[0];
     const prevTime = onTheWayNotified[client.id];
     if (prevTime) {
-      if (!window.confirm(`Você já avisou ${client.name} às ${prevTime} que estava a caminho. Deseja reenviar?`)) {
+      const resendConfirmed = await confirmDialog({
+        title: 'Reenviar aviso de deslocamento',
+        message: `Você já avisou ${client.name} às ${prevTime} que estava a caminho. Deseja reenviar?`,
+        confirmLabel: 'Reenviar aviso',
+      });
+      if (!resendConfirmed) {
         return;
       }
     } else {
-      if (!window.confirm(`Deseja avisar ${client.name} no WhatsApp que você já está a caminho da residência dele (~15 minutos)?`)) {
+      const sendConfirmed = await confirmDialog({
+        title: 'Avisar cliente no WhatsApp',
+        message: `Deseja avisar ${client.name} no WhatsApp que você já está a caminho da residência dele (~15 minutos)?`,
+        confirmLabel: 'Enviar aviso',
+      });
+      if (!sendConfirmed) {
         return;
       }
     }
@@ -136,7 +149,11 @@ export default function RoutesPage() {
       alert(`🚗 Aviso de deslocamento enviado com sucesso para ${client.name} via WhatsApp!`);
     } catch (err: any) {
       console.error(err);
-      if (confirm(`Falha no envio automático (${err.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar manualmente?`)) {
+      if (await confirmDialog({
+        title: 'Envio manual pelo WhatsApp',
+        message: `Falha no envio automático (${err.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar manualmente?`,
+        confirmLabel: 'Abrir WhatsApp',
+      })) {
         openWhatsApp(`55${cleanPhone}`, message);
         updateNotifiedState();
       }
@@ -208,7 +225,15 @@ export default function RoutesPage() {
   const [fixedWarningModalOpen, setFixedWarningModalOpen] = useState(false);
   const [clientPendingReport, setClientPendingReport] = useState<any>(null);
   const [activeFixedNoticeText, setActiveFixedNoticeText] = useState<string>('');
+  const [poolPreferences, setPoolPreferences] = useState<Record<string, ClientPoolPreference>>({});
   const cachedLocationRef = useRef<{ lat: number; lng: number } | null>(null);
+
+  useEffect(() => {
+    if (!userProfile) return;
+    listClientPoolPreferences()
+      .then((prefs) => setPoolPreferences(prefs))
+      .catch(() => {});
+  }, [userProfile]);
 
   // Pre-fetch location as soon as report modal opens and sync active visit state for fleet telemetry
   useEffect(() => {
@@ -1076,6 +1101,7 @@ export default function RoutesPage() {
   };
 
   const handleAnticipate = () => {
+    if (!isAdmin && !isManager) return;
     if (selectedForAnticipation.size === 0) {
       alert('Selecione ao menos um cliente marcando a caixinha ao lado do nome para antecipar a visita para hoje.');
       return;
@@ -1084,6 +1110,7 @@ export default function RoutesPage() {
   };
 
   const executeAnticipate = async () => {
+    if (!isAdmin && !isManager) return;
     if (selectedForAnticipation.size === 0) return;
     
     setAnticipating(true);
@@ -1450,7 +1477,12 @@ export default function RoutesPage() {
       const confirmPrompt = (isAdmin || isManager)
         ? `Gostaria de iniciar o chat com o cliente ${client.name}?`
         : `Gostaria de iniciar o chat com o cliente ${client.name}? O atendimento terá duração de 30 minutos (limite diário).`;
-      if (!window.confirm(confirmPrompt)) {
+      const chatConfirmed = await confirmDialog({
+        title: 'Iniciar atendimento no chat',
+        message: confirmPrompt,
+        confirmLabel: 'Iniciar chat',
+      });
+      if (!chatConfirmed) {
         return;
       }
 
@@ -1595,7 +1627,13 @@ export default function RoutesPage() {
 
   const handleDeleteSecurityNote = async () => {
     if (!selectedClientForSecurity || !userProfile) return;
-    if (!confirm('Deseja realmente remover o aviso fixo de segurança deste imóvel?')) return;
+    const confirmed = await confirmDialog({
+      title: 'Remover aviso de segurança',
+      message: 'Deseja realmente remover o aviso fixo de segurança deste imóvel?',
+      confirmLabel: 'Remover aviso',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     setSavingSecurityNote(true);
     try {
       const adminId = isAdmin ? userProfile.uid : userProfile.adminId;
@@ -1690,7 +1728,12 @@ export default function RoutesPage() {
         ? 'Modalidade: Emergencial (Transferência de rota imediata)' 
         : 'Modalidade: Definitiva (Troca permanente de carteira)');
 
-    if (!confirm(promptText)) return;
+    const handoffConfirmed = await confirmDialog({
+      title: 'Confirmar repasse de rota',
+      message: promptText,
+      confirmLabel: 'Confirmar repasse',
+    });
+    if (!handoffConfirmed) return;
 
     setIsExecutingHandoff(true);
     try {
@@ -2439,33 +2482,50 @@ export default function RoutesPage() {
   };
 
   return (
-    <div className="max-w-4xl mx-auto">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 gap-3">
-        <h1 className="text-2xl font-bold text-gray-800">Gerar Rotas e Atendimentos</h1>
-        <button
-          onClick={async () => {
-            setGenerated(true);
-            await queryClient.invalidateQueries({ queryKey: ['routeData'] });
-            await refetch();
-          }}
-          disabled={isFetching}
-          className="flex items-center justify-center bg-white border border-gray-200 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-50 active:bg-gray-100 transition-all shadow-sm font-medium text-sm shrink-0 disabled:opacity-60"
-          title="Atualizar rota e visitas agora"
-        >
-          <RefreshCw size={17} className={`mr-2 text-primary ${isFetching ? 'animate-spin' : ''}`} />
-          {isFetching ? 'Atualizando Rota...' : 'Atualizar Rota'}
-        </button>
+    <div className="max-w-5xl mx-auto space-y-6 pb-8">
+      {/* Top Banner Header Card */}
+      <div className="bg-white rounded-2xl border border-[#E6E2F0] shadow-[0_1px_3px_rgba(46,11,92,0.05)] overflow-hidden">
+        <div className="h-1.5 bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED]" />
+        <div className="p-5 sm:p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-[#6B21A8] text-white flex items-center justify-center shadow-sm shrink-0">
+              <MapPin size={22} />
+            </div>
+            <div>
+              <h1 className="text-xl sm:text-2xl font-extrabold text-[#1E1B2E] tracking-tight">
+                Gerar Rotas e Atendimentos
+              </h1>
+              <p className="text-xs sm:text-sm text-[#6B6782] mt-0.5">
+                Organize, acompanhe em tempo real e registre as visitas técnicas da equipe
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={async () => {
+              setGenerated(true);
+              await queryClient.invalidateQueries({ queryKey: ['routeData'] });
+              await refetch();
+            }}
+            disabled={isFetching}
+            className="flex items-center justify-center bg-white border border-[#D8D0E8] text-[#5B21B6] px-4 py-2.5 rounded-lg hover:bg-[#F5F0FF] active:bg-[#EFEBF7] transition-all shadow-xs font-semibold text-sm shrink-0 disabled:opacity-60 cursor-pointer"
+            title="Atualizar rota e visitas agora"
+          >
+            <RefreshCw size={16} className={`mr-2 text-[#6B21A8] ${isFetching ? 'animate-spin' : ''}`} />
+            {isFetching ? 'Atualizando Rota...' : 'Atualizar Rota'}
+          </button>
+        </div>
       </div>
 
-      <div className="bg-white rounded-xl shadow-sm p-6 mb-6">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+      {/* Filters Card */}
+      <div className="bg-white rounded-2xl border border-[#E6E2F0] shadow-[0_1px_3px_rgba(46,11,92,0.05)] p-5 sm:p-6">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-5">
           {(isAdmin || isManager) && (
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Selecione o Colaborador</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-[#6B6782] mb-1.5">Selecione o Colaborador</label>
               <select
                 value={selectedEmployee}
                 onChange={(e) => setSelectedEmployee(e.target.value)}
-                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-primary focus:border-primary outline-none"
+                className="w-full px-3.5 py-2.5 border border-[#D8D0E8] rounded-lg text-sm text-[#1E1B2E] bg-white focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none transition-all"
               >
                 <option value="">Selecione...</option>
                 {employees.map(emp => (
@@ -2476,7 +2536,7 @@ export default function RoutesPage() {
           )}
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Data da Rota</label>
+            <label className="block text-xs font-bold uppercase tracking-wider text-[#6B6782] mb-1.5">Data da Rota</label>
             <input
               type="date"
               value={routeDate}
@@ -2492,12 +2552,12 @@ export default function RoutesPage() {
                   }
                 }
               }}
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-primary focus:border-primary outline-none"
+              className="w-full px-3.5 py-2.5 border border-[#D8D0E8] rounded-lg text-sm text-[#1E1B2E] bg-white focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none transition-all"
             />
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Dia da Semana</label>
+            <label className="block text-xs font-bold uppercase tracking-wider text-[#6B6782] mb-1.5">Dia da Semana</label>
             <select
               value={selectedDay}
               onChange={(e) => {
@@ -2517,7 +2577,7 @@ export default function RoutesPage() {
                   }
                 }
               }}
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-primary focus:border-primary outline-none"
+              className="w-full px-3.5 py-2.5 border border-[#D8D0E8] rounded-lg text-sm text-[#1E1B2E] bg-white focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none transition-all"
             >
               <option value="">Selecione...</option>
               {DAYS_OF_WEEK.map(day => (
@@ -2530,61 +2590,62 @@ export default function RoutesPage() {
         <button
           onClick={handleGenerateRoute}
           disabled={!selectedEmployee || (!selectedDay && !routeDate) || isLoading}
-          className="w-full md:w-auto bg-primary text-white px-6 py-2 rounded-lg font-semibold hover:bg-primary-light transition-colors disabled:opacity-50"
+          className="w-full md:w-auto bg-[#6B21A8] hover:bg-[#581C87] text-white px-6 py-2.5 rounded-lg font-semibold text-sm shadow-xs transition-colors disabled:opacity-50 cursor-pointer"
         >
           {isLoading ? 'Gerando...' : 'Gerar Rota'}
         </button>
       </div>
 
       {routeOrderChanged && (
-        <div className="bg-blue-50 border-l-4 border-blue-500 p-4 mb-6 rounded-r-xl shadow-sm flex items-center justify-between">
+        <div className="bg-[#F5F0FF] border-l-4 border-[#6B21A8] p-4 rounded-r-xl shadow-xs flex items-center justify-between gap-4">
           <div>
-            <h3 className="font-bold text-blue-800">Ordem atualizada!</h3>
-            <p className="text-blue-700 text-sm">O administrador alterou a ordem da sua rota. Clique no botão ao lado para atualizar.</p>
+            <h3 className="font-bold text-[#2E0B5C]">Ordem atualizada!</h3>
+            <p className="text-[#5B21B6] text-sm">O administrador alterou a ordem da sua rota. Clique no botão ao lado para atualizar.</p>
           </div>
           <button 
             onClick={() => {
               setRouteOrderChanged(false);
               handleGenerateRoute();
             }}
-            className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg font-semibold transition-colors whitespace-nowrap"
+            className="bg-[#6B21A8] hover:bg-[#581C87] text-white px-4 py-2 rounded-lg font-semibold text-sm transition-colors whitespace-nowrap cursor-pointer"
           >
             Atualizar Rota
           </button>
         </div>
       )}
 
+      {isLoading && !generated && <RoutesSkeleton />}
+
       {generated && (
-        <div className="bg-white rounded-xl shadow-sm p-6">
+        <div className="rs-card p-5 sm:p-6">
           {routeSuccessBanner && (
-            <div className="bg-emerald-50 border-l-4 border-emerald-500 p-4 mb-5 rounded-r-xl shadow-xs flex items-center justify-between">
-              <div className="flex items-center space-x-2 text-emerald-800 text-sm font-medium">
-                <CheckCircle size={18} className="text-emerald-600 shrink-0" />
+            <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 p-4 mb-5 rounded-xl shadow-xs flex items-center justify-between">
+              <div className="flex items-center space-x-2 text-emerald-800 dark:text-emerald-200 text-sm font-medium">
+                <CheckCircle size={18} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span>{routeSuccessBanner}</span>
               </div>
               <button 
                 onClick={() => setRouteSuccessBanner(null)}
-                className="text-emerald-600 hover:text-emerald-900 font-bold px-2 py-0.5 text-sm cursor-pointer"
+                className="text-emerald-600 dark:text-emerald-300 hover:text-emerald-900 dark:hover:text-white font-bold px-2 py-0.5 text-sm cursor-pointer"
               >
                 ✕
               </button>
             </div>
           )}
 
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 space-y-4 md:space-y-0">
+          <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-5 gap-4">
             <div>
               <div className="flex items-center space-x-2.5">
-                <h2 className="text-lg font-bold text-gray-800">Resultado da Rota</h2>
-                <span className="inline-flex items-center text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                  <span className="w-1.5 h-1.5 mr-1.5 bg-emerald-500 rounded-full animate-pulse"></span>
-                  Tempo Real
+                <h2 className="text-lg font-extrabold text-[#1E1B2E] dark:text-[#F4F1FA]">Resultado da Rota</h2>
+                <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                  · Tempo Real
                 </span>
                 <button
                   onClick={() => refetch()}
                   title="Atualizar agora"
-                  className="p-1 text-gray-400 hover:text-blue-600 hover:bg-gray-100 rounded-md transition-colors"
+                  className="p-1.5 text-[#6B6782] dark:text-[#A89EC0] hover:text-[#6B21A8] dark:hover:text-[#D8B4FE] hover:bg-[#F5F0FF] dark:hover:bg-[#2A1D47] rounded-lg transition-colors cursor-pointer"
                 >
-                  <RefreshCw size={14} className={isFetching ? "animate-spin text-blue-600" : ""} />
+                  <RefreshCw size={14} className={isFetching ? "animate-spin text-[#6B21A8] dark:text-[#C084FC]" : ""} />
                 </button>
               </div>
             </div>
@@ -2592,18 +2653,18 @@ export default function RoutesPage() {
               {(isAdmin || isManager) && routeClients.length > 0 && !isOrderingMode && (
                 <button
                   onClick={() => { setIsOrderingMode(true); setOrderedClients([...routeClients]); }}
-                  className="flex items-center bg-teal-600 text-white px-4 py-2 rounded-lg hover:bg-teal-700 transition-colors"
+                  className="flex items-center bg-white border border-[#D8D0E8] text-[#5B21B6] px-3.5 py-2 rounded-lg hover:bg-[#F5F0FF] transition-colors font-semibold text-xs sm:text-sm cursor-pointer"
                   title="Organizar ordem manualmente"
                 >
-                  <ListOrdered size={18} className="md:mr-2" />
+                  <ListOrdered size={16} className="md:mr-1.5" />
                   <span className="hidden md:inline">Organizar Rota</span>
                 </button>
               )}
-              {routeDate > getLocalISODate() && routeClients.length > 0 && !isOrderingMode && (
+              {(isAdmin || isManager) && routeDate > getLocalISODate() && routeClients.length > 0 && !isOrderingMode && (
                 <button
                   onClick={handleAnticipate}
                   disabled={anticipating}
-                  className="flex items-center bg-orange-500 hover:bg-orange-600 text-white px-4 py-2 rounded-lg font-semibold transition-colors disabled:opacity-50 text-sm whitespace-nowrap shadow-xs cursor-pointer"
+                  className="flex items-center bg-orange-500 hover:bg-orange-600 text-white px-3.5 py-2 rounded-lg font-semibold transition-colors disabled:opacity-50 text-xs sm:text-sm whitespace-nowrap shadow-xs cursor-pointer"
                   title="Antecipar clientes selecionados para a rota de hoje"
                 >
                   <Clock size={16} className="mr-1.5" />
@@ -2614,7 +2675,7 @@ export default function RoutesPage() {
                 <button
                   onClick={handlePostpone}
                   disabled={anticipating}
-                  className="flex items-center bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-lg font-semibold transition-colors disabled:opacity-50 text-sm whitespace-nowrap shadow-xs cursor-pointer"
+                  className="flex items-center bg-amber-600 hover:bg-amber-700 text-white px-3.5 py-2 rounded-lg font-semibold transition-colors disabled:opacity-50 text-xs sm:text-sm whitespace-nowrap shadow-xs cursor-pointer"
                   title="Adiar clientes selecionados para a rota de amanhã"
                 >
                   <Calendar size={16} className="mr-1.5" />
@@ -2623,56 +2684,93 @@ export default function RoutesPage() {
               )}
               <button
                 onClick={handleOpenGoogleMaps}
-                className="flex items-center bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 transition-colors"
+                className="flex items-center bg-white border border-[#D8D0E8] text-[#5B21B6] px-3.5 py-2 rounded-lg hover:bg-[#F5F0FF] transition-colors font-semibold text-xs sm:text-sm cursor-pointer"
                 title="Google Maps"
               >
-                <Map size={18} className="md:mr-2" />
+                <Map size={16} className="md:mr-1.5 text-[#6B21A8]" />
                 <span className="hidden md:inline">Google Maps</span>
               </button>
               <button
                 onClick={handleOpenWaze}
-                className="flex items-center bg-sky-500 text-white px-4 py-2 rounded-lg hover:bg-sky-600 transition-colors"
+                className="flex items-center bg-white border border-[#D8D0E8] text-[#5B21B6] px-3.5 py-2 rounded-lg hover:bg-[#F5F0FF] transition-colors font-semibold text-xs sm:text-sm cursor-pointer"
                 title="Waze"
               >
-                <Map size={18} className="md:mr-2" />
+                <Navigation size={16} className="md:mr-1.5 text-[#6B21A8]" />
                 <span className="hidden md:inline">Waze</span>
               </button>
               <button
                 onClick={handleShare}
-                className="flex items-center bg-secondary-dark text-white px-4 py-2 rounded-lg hover:bg-secondary transition-colors"
+                className="flex items-center bg-[#6B21A8] text-white px-3.5 py-2 rounded-lg hover:bg-[#581C87] transition-colors font-semibold text-xs sm:text-sm shadow-xs cursor-pointer"
               >
-                <Share2 size={18} className="mr-2" />
+                <Share2 size={16} className="mr-1.5" />
                 Compartilhar PDF
               </button>
               {(isAdmin || isManager) && routeClients.length > 0 && !isOrderingMode && (
                 <button
                   type="button"
                   onClick={() => handleOpenHandoff()}
-                  className="flex items-center bg-indigo-600 text-white px-3.5 py-2 rounded-lg hover:bg-indigo-700 transition-colors shadow-xs"
+                  className="flex items-center bg-[#F3E8FF] border border-[#D8B4FE] text-[#581C87] px-3.5 py-2 rounded-lg hover:bg-[#E9D5FF] transition-colors font-semibold text-xs sm:text-sm cursor-pointer"
                   title="Repassar clientes da rota em caso de imprevisto ou emergência"
                 >
-                  <ArrowRightLeft size={18} className="md:mr-2" />
-                  <span className="hidden md:inline font-medium">Repasse de Rota</span>
+                  <ArrowRightLeft size={16} className="md:mr-1.5" />
+                  <span className="hidden md:inline">Repasse de Rota</span>
                 </button>
               )}
             </div>
           </div>
 
+          {/* Pastel Summary KPI Tiles (matching reference Screenshot 5) */}
+          {!isOrderingMode && routeClients.length > 0 && (() => {
+            const completedCount = routeClients.filter(c => completedVisitsOnRouteDate.has(c.id)).length;
+            const pendingCount = routeClients.length - completedCount;
+            return (
+              <div className="grid grid-cols-3 gap-3 mb-5">
+                <div className="bg-[#F5F0FF] border border-[#E9D5FF] rounded-xl p-3.5 flex items-center justify-between">
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#6B21A8] block">Total na Rota</span>
+                    <span className="text-2xl font-extrabold text-[#2E0B5C] tabular-nums">{routeClients.length}</span>
+                  </div>
+                  <div className="w-9 h-9 rounded-lg bg-[#6B21A8]/10 text-[#6B21A8] hidden sm:flex items-center justify-center">
+                    <MapPin size={18} />
+                  </div>
+                </div>
+                <div className="bg-emerald-50 border border-emerald-200/80 rounded-xl p-3.5 flex items-center justify-between">
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 block">Concluídas</span>
+                    <span className="text-2xl font-extrabold text-emerald-900 tabular-nums">{completedCount}</span>
+                  </div>
+                  <div className="w-9 h-9 rounded-lg bg-emerald-500/15 text-emerald-700 hidden sm:flex items-center justify-center">
+                    <CheckCircle size={18} />
+                  </div>
+                </div>
+                <div className="bg-amber-50 border border-amber-200/80 rounded-xl p-3.5 flex items-center justify-between">
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-amber-700 block">Pendentes</span>
+                    <span className="text-2xl font-extrabold text-amber-900 tabular-nums">{pendingCount}</span>
+                  </div>
+                  <div className="w-9 h-9 rounded-lg bg-amber-500/15 text-amber-700 hidden sm:flex items-center justify-center">
+                    <Clock size={18} />
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Filtros Rápidos por Abas: [Todas] | [A Fazer] | [Concluídas] */}
           {!isOrderingMode && routeClients.length > 0 && (
-            <div className="flex items-center gap-1.5 p-1 bg-gray-100/90 rounded-xl mb-4 border border-gray-200/80 max-w-md shadow-xs">
+            <div className="flex items-center gap-1.5 p-1 bg-[#F5F4F9] rounded-xl mb-4 border border-[#E6E2F0] max-w-md">
               <button
                 type="button"
                 onClick={() => setRouteFilterTab('todas')}
-                className={`flex-1 py-2 px-3 text-xs md:text-sm font-semibold rounded-lg transition-all flex items-center justify-center gap-1.5 ${
+                className={`flex-1 py-2 px-3 text-xs md:text-sm font-semibold rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                   routeFilterTab === 'todas'
-                    ? 'bg-white text-gray-900 shadow-xs'
-                    : 'text-gray-600 hover:text-gray-900'
+                    ? 'bg-[#6B21A8] text-white shadow-xs'
+                    : 'text-[#6B6782] hover:text-[#1E1B2E]'
                 }`}
               >
                 <span>Todas</span>
                 <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded-md ${
-                  routeFilterTab === 'todas' ? 'bg-gray-100 text-gray-800' : 'bg-gray-200/70 text-gray-600'
+                  routeFilterTab === 'todas' ? 'bg-white/20 text-white' : 'bg-[#E6E2F0] text-[#5B21B6]'
                 }`}>
                   {routeClients.length}
                 </span>
@@ -2681,15 +2779,15 @@ export default function RoutesPage() {
               <button
                 type="button"
                 onClick={() => setRouteFilterTab('a_fazer')}
-                className={`flex-1 py-2 px-3 text-xs md:text-sm font-semibold rounded-lg transition-all flex items-center justify-center gap-1.5 ${
+                className={`flex-1 py-2 px-3 text-xs md:text-sm font-semibold rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                   routeFilterTab === 'a_fazer'
-                    ? 'bg-white text-amber-700 shadow-xs'
-                    : 'text-gray-600 hover:text-gray-900'
+                    ? 'bg-white text-amber-700 shadow-xs border border-amber-200/80'
+                    : 'text-[#6B6782] hover:text-[#1E1B2E]'
                 }`}
               >
                 <span>A Fazer</span>
                 <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded-md ${
-                  routeFilterTab === 'a_fazer' ? 'bg-amber-100 text-amber-800' : 'bg-gray-200/70 text-gray-600'
+                  routeFilterTab === 'a_fazer' ? 'bg-amber-100 text-amber-800' : 'bg-[#E6E2F0] text-[#6B6782]'
                 }`}>
                   {routeClients.length - routeClients.filter(c => completedVisitsOnRouteDate.has(c.id)).length}
                 </span>
@@ -2698,15 +2796,15 @@ export default function RoutesPage() {
               <button
                 type="button"
                 onClick={() => setRouteFilterTab('concluidas')}
-                className={`flex-1 py-2 px-3 text-xs md:text-sm font-semibold rounded-lg transition-all flex items-center justify-center gap-1.5 ${
+                className={`flex-1 py-2 px-3 text-xs md:text-sm font-semibold rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                   routeFilterTab === 'concluidas'
-                    ? 'bg-white text-emerald-700 shadow-xs'
-                    : 'text-gray-600 hover:text-gray-900'
+                    ? 'bg-white text-emerald-700 shadow-xs border border-emerald-200/80'
+                    : 'text-[#6B6782] hover:text-[#1E1B2E]'
                 }`}
               >
                 <span>Concluídas</span>
                 <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded-md ${
-                  routeFilterTab === 'concluidas' ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-200/70 text-gray-600'
+                  routeFilterTab === 'concluidas' ? 'bg-emerald-100 text-emerald-800' : 'bg-[#E6E2F0] text-[#6B6782]'
                 }`}>
                   {routeClients.filter(c => completedVisitsOnRouteDate.has(c.id)).length}
                 </span>
@@ -2715,14 +2813,14 @@ export default function RoutesPage() {
           )}
 
           {!isOrderingMode && routeClients.length > 0 && (
-            <div className="mb-6 relative">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" size={20} />
+            <div className="mb-5 relative">
+              <Search className="absolute left-3.5 top-1/2 transform -translate-y-1/2 text-[#948FA8]" size={18} />
               <input
                 type="text"
                 placeholder="Buscar cliente por nome ou endereço..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-10 pr-4 py-3 border border-gray-300 rounded-lg focus:ring-primary focus:border-primary outline-none shadow-sm"
+                className="w-full pl-10 pr-4 py-2.5 border border-[#D8D0E8] rounded-xl text-sm text-[#1E1B2E] placeholder-[#948FA8] focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none bg-[#FAF9FC] focus:bg-white transition-all"
               />
             </div>
           )}
@@ -2731,13 +2829,13 @@ export default function RoutesPage() {
             <p className="text-gray-500 text-center py-8">Nenhum cliente encontrado para esta rota.</p>
           ) : isOrderingMode ? (
             <div className="space-y-4">
-              <div className="flex justify-between items-center mb-4 bg-teal-50 p-4 rounded-lg border border-teal-200">
-                <h3 className="font-bold text-teal-800">Modo de Organização</h3>
+              <div className="flex justify-between items-center mb-4 bg-[#F5F0FF] p-4 rounded-xl border border-[#E9D5FF]">
+                <h3 className="font-bold text-[#2E0B5C]">Modo de Organização</h3>
                 <div className="flex space-x-2">
-                  <button onClick={() => setIsOrderingMode(false)} className="px-4 py-2 text-teal-700 bg-white border border-teal-300 rounded hover:bg-teal-100">
+                  <button onClick={() => setIsOrderingMode(false)} className="px-4 py-2 text-[#5B21B6] bg-white border border-[#D8D0E8] rounded-lg hover:bg-[#FAF8FF] font-semibold text-sm cursor-pointer">
                     Cancelar
                   </button>
-                  <button onClick={saveOrder} disabled={savingOrder} className="px-4 py-2 bg-teal-600 text-white rounded hover:bg-teal-700 flex items-center">
+                  <button onClick={saveOrder} disabled={savingOrder} className="px-4 py-2 bg-[#6B21A8] text-white rounded-lg hover:bg-[#581C87] flex items-center font-semibold text-sm cursor-pointer">
                     <Save size={16} className="mr-2" />
                     {savingOrder ? 'Salvando...' : 'Salvar Ordem'}
                   </button>
@@ -2768,39 +2866,39 @@ export default function RoutesPage() {
                     newArr.splice(targetIndex, 0, removed);
                     setOrderedClients(newArr);
                   }}
-                  className="border rounded-lg p-3 bg-white flex items-center justify-between border-gray-200 cursor-grab active:cursor-grabbing shadow-sm"
+                  className="border rounded-xl p-3.5 bg-white flex items-center justify-between border-[#E6E2F0] hover:border-[#C4B5FD] cursor-grab active:cursor-grabbing shadow-xs"
                 >
                   <div className="flex items-center">
-                    <div className="bg-teal-100 text-teal-800 font-bold w-8 h-8 rounded-full flex items-center justify-center mr-4 flex-shrink-0">
+                    <div className="bg-[#F3E8FF] text-[#6B21A8] font-bold w-8 h-8 rounded-full flex items-center justify-center mr-4 flex-shrink-0">
                       {index + 1}
                     </div>
                     <div>
-                      <h3 className="font-semibold text-gray-800">{client.name}</h3>
-                      <p className="text-sm text-gray-500">{client.address}</p>
+                      <h3 className="font-semibold text-[#1E1B2E]">{client.name}</h3>
+                      <p className="text-sm text-[#6B6782]">{client.address}</p>
                     </div>
                   </div>
-                  <div className="flex flex-col space-y-1 opacity-50">
-                    <ListOrdered size={20} className="text-gray-400" />
+                  <div className="flex flex-col space-y-1 opacity-60">
+                    <ListOrdered size={20} className="text-[#6B21A8]" />
                   </div>
                 </div>
               ))}
             </div>
           ) : (
-            <div className="space-y-4">
+            <div className="space-y-3.5">
               {weatherData && (
-                <div className={`p-3.5 rounded-xl border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs shadow-sm transition-all ${
+                <div className={`p-3.5 rounded-xl border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs shadow-xs transition-all ${
                   weatherData.hasStormAlert
                     ? 'bg-amber-50 border-amber-300 text-amber-950'
-                    : 'bg-sky-50 border-sky-200 text-sky-950'
+                    : 'bg-[#F5F0FF] border-[#E9D5FF] text-[#2E0B5C]'
                 }`}>
                   <div className="flex items-center gap-3">
-                    <div className={`p-2 rounded-xl shrink-0 ${weatherData.hasStormAlert ? 'bg-amber-200/90 text-amber-900' : 'bg-sky-200/80 text-sky-900'}`}>
+                    <div className={`p-2 rounded-xl shrink-0 ${weatherData.hasStormAlert ? 'bg-amber-200/90 text-amber-900' : 'bg-[#6B21A8]/15 text-[#6B21A8]'}`}>
                       {weatherData.hasStormAlert ? <AlertTriangle size={20} /> : <CloudSun size={20} />}
                     </div>
                     <div>
                       <div className="font-bold flex items-center gap-2 flex-wrap">
                         <span>{weatherData.city} · {weatherData.currentTemp}°C ({weatherData.condition.label})</span>
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-white/80 border border-slate-200/80 text-slate-700">
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-white/90 border border-[#E6E2F0] text-[#5B21B6]">
                           Prob. Chuva: {weatherData.daily[0]?.rainProbability || 0}%
                         </span>
                       </div>
@@ -2865,17 +2963,17 @@ export default function RoutesPage() {
                         scale: isCompleted ? [0.98, 1.02, 1] : 1,
                       }}
                       transition={{ duration: 0.3 }}
-                      className={`border rounded-lg p-4 flex items-start transition-colors relative ${
+                      className={`border rounded-xl p-4 flex items-start transition-all relative ${
                         isCompleted 
-                          ? 'border-green-200 bg-green-50/70 cursor-default' 
+                          ? 'border-emerald-200 bg-emerald-50/60 cursor-default' 
                           : isFutureRoute && !isAdmin && !isManager
-                            ? 'border-gray-200 bg-gray-50 opacity-80 cursor-not-allowed'
+                            ? 'border-[#E6E2F0] bg-[#FAF9FC] opacity-80 cursor-not-allowed'
                             : isSelectedForAnticipation
                               ? 'border-orange-300 bg-orange-50'
-                              : 'border-gray-100 hover:border-primary/50 hover:bg-gray-50 cursor-pointer'
+                              : 'border-[#E6E2F0] bg-white hover:border-[#7C3AED]/50 hover:bg-[#FAF8FF] shadow-2xs cursor-pointer'
                       }`}
                     >
-                      {routeDate >= getLocalISODate() && !isCompleted && !isOrderingMode && (
+                      {(routeDate === getLocalISODate() || ((isAdmin || isManager) && routeDate > getLocalISODate())) && !isCompleted && !isOrderingMode && (
                         <div className="flex items-center justify-center mr-3 mt-1" onClick={e => e.stopPropagation()}>
                           <input
                             type="checkbox"
@@ -2886,14 +2984,14 @@ export default function RoutesPage() {
                               else newSet.delete(client.id);
                               setSelectedForAnticipation(newSet);
                             }}
-                            className="w-5 h-5 rounded text-orange-500 focus:ring-orange-500 border-gray-300 cursor-pointer"
-                            title="Selecionar para antecipar ou adiar"
+                            className="w-5 h-5 rounded accent-[#6B21A8] border-[#D8D0E8] cursor-pointer"
+                            title={isAdmin || isManager ? 'Selecionar para antecipar ou adiar' : 'Selecionar para adiar'}
                           />
                         </div>
                       )}
                       <motion.div 
                         layout
-                        className={`${isCompleted ? 'bg-green-500' : 'bg-primary/10 text-primary'} font-bold w-8 h-8 rounded-full flex items-center justify-center shrink-0 mr-4 text-white`}
+                        className={`${isCompleted ? 'bg-emerald-500 text-white' : 'bg-[#F3E8FF] text-[#6B21A8]'} font-extrabold w-8 h-8 rounded-full flex items-center justify-center shrink-0 mr-4 text-sm`}
                       >
                         <AnimatePresence mode="wait">
                           {isCompleted ? (
@@ -2911,7 +3009,7 @@ export default function RoutesPage() {
                               initial={{ scale: 0 }}
                               animate={{ scale: 1 }}
                               exit={{ scale: 0 }}
-                              className="text-primary font-bold"
+                              className="text-[#6B21A8] font-extrabold"
                             >
                               {index + 1}
                             </motion.span>
@@ -2921,13 +3019,22 @@ export default function RoutesPage() {
                       <div className="flex-1 min-w-0">
                         <div className="flex justify-between items-start gap-2">
                           <div className="flex items-center space-x-2 flex-wrap">
-                            <h3 className={`font-semibold text-lg ${isCompleted ? 'text-green-800 line-through opacity-70' : 'text-gray-800'}`}>
+                            <h3 className={`font-bold text-base sm:text-lg ${isCompleted ? 'text-emerald-800 line-through opacity-75' : 'text-[#1E1B2E]'}`}>
                               {client.name}
                             </h3>
 
+                            {poolPreferences[client.id]?.chlorineFree && (
+                              <span
+                                className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-300 px-2 py-0.5 rounded-md whitespace-nowrap"
+                                title="Piscina com tratamento sem cloro (alergia ou sistema alternativo) — não adicionar cloro"
+                              >
+                                <AlertTriangle size={11} className="text-amber-600 shrink-0" /> Sem Cloro
+                              </span>
+                            )}
+
                             {onTheWayNotified[client.id] && (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-800 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-full" title={`Aviso enviado às ${onTheWayNotified[client.id]}`}>
-                                <Navigation size={10} className="rotate-45 text-teal-600" /> A caminho ({onTheWayNotified[client.id]})
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#6B21A8] bg-[#F3E8FF] border border-[#E9D5FF] px-2 py-0.5 rounded-full" title={`Aviso enviado às ${onTheWayNotified[client.id]}`}>
+                                <Navigation size={10} className="rotate-45 text-[#6B21A8]" /> A caminho ({onTheWayNotified[client.id]})
                               </span>
                             )}
 
@@ -2943,10 +3050,10 @@ export default function RoutesPage() {
                                   avatarUrl: client.photo_url || client.avatar_url,
                                 });
                               }}
-                              className="p-1 text-emerald-600 hover:bg-emerald-100 rounded-md transition-colors"
+                              className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
                               title="Ligar para o cliente"
                             >
-                              <Phone size={20} />
+                              <Phone size={18} />
                             </button>
 
                             {/* Botão Abrir no Maps */}
@@ -2956,10 +3063,10 @@ export default function RoutesPage() {
                                 e.stopPropagation();
                                 openMap(client.address);
                               }}
-                              className="p-1 text-blue-600 hover:bg-blue-100 rounded-md transition-colors"
+                              className="p-1.5 text-[#6B21A8] hover:bg-[#F3E8FF] rounded-lg transition-colors cursor-pointer"
                               title="Abrir no Google Maps"
                             >
-                              <MapPin size={20} />
+                              <MapPin size={18} />
                             </button>
 
 
@@ -2985,14 +3092,14 @@ export default function RoutesPage() {
                                     handleOpenChat(client, isCompleted, e);
                                   }}
                                   disabled={isChatInactive}
-                                  className={`relative p-1 rounded-md transition-colors ${
+                                  className={`relative p-1.5 rounded-lg transition-colors ${
                                     isChatInactive
                                       ? 'text-gray-300 bg-gray-50 cursor-not-allowed opacity-50'
                                       : unread > 0
-                                        ? 'text-green-600 bg-green-100 hover:bg-green-200 cursor-pointer'
+                                        ? 'text-emerald-600 bg-emerald-100 hover:bg-emerald-200 cursor-pointer'
                                         : chatStatus?.isActive
-                                          ? 'text-blue-700 bg-blue-100 hover:bg-blue-200 ring-2 ring-blue-400 cursor-pointer'
-                                          : 'text-blue-600 hover:bg-blue-100 cursor-pointer'
+                                          ? 'text-[#6B21A8] bg-[#F3E8FF] hover:bg-[#E9D5FF] ring-2 ring-[#7C3AED]/40 cursor-pointer'
+                                          : 'text-[#6B21A8] hover:bg-[#F3E8FF] cursor-pointer'
                                   }`}
                                   title={
                                     isCompleted
@@ -3004,9 +3111,9 @@ export default function RoutesPage() {
                                           : 'Iniciar chat (30 min)'
                                   }
                                 >
-                                  <MessageCircle size={20} />
+                                  <MessageCircle size={18} />
                                   {unread > 0 && !isChatInactive ? (
-                                    <span className="absolute -top-2 -right-2 flex h-4 w-4 items-center justify-center rounded-full bg-green-500 text-[9px] font-bold text-white shadow-sm ring-1 ring-white">
+                                    <span className="absolute -top-2 -right-2 flex h-4 w-4 items-center justify-center rounded-full bg-emerald-500 text-[9px] font-bold text-white shadow-sm ring-1 ring-white">
                                       {unread > 9 ? '9+' : unread}
                                     </span>
                                   ) : chatStatus?.isActive && !isChatInactive ? (
@@ -3021,10 +3128,10 @@ export default function RoutesPage() {
                               <button
                                 type="button"
                                 onClick={(e) => handleOpenHandoff(client.id, e)}
-                                className="p-1 text-indigo-600 hover:bg-indigo-100 rounded-md transition-colors"
+                                className="p-1.5 text-[#5B21B6] hover:bg-[#F3E8FF] rounded-lg transition-colors cursor-pointer"
                                 title="Repassar este cliente para outro técnico (Hand-off)"
                               >
-                                <ArrowRightLeft size={20} />
+                                <ArrowRightLeft size={18} />
                               </button>
                             )}
                           </div>
@@ -3206,76 +3313,130 @@ export default function RoutesPage() {
         </div>
       )}
 
-      {/* Report Modal */}
+      {/* Report Modal (matching reference Screenshot 6 with purple chevron stepper & lavender sections) */}
       {reportModalOpen && selectedClientForReport && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl p-6 max-w-md w-full max-h-[90vh] overflow-y-auto">
-            <h3 className="text-xl font-bold text-gray-900 mb-1">Relatório de Atendimento</h3>
-            <p className="text-gray-600 mb-6 font-medium">{selectedClientForReport.name}</p>
+        <div className="fixed inset-0 bg-[#1E1B2E]/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-xl w-full max-h-[90vh] overflow-hidden shadow-2xl border border-[#E6E2F0] flex flex-col">
+            <div className="h-1.5 bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED] shrink-0" />
             
-            <form onSubmit={handleSubmitReport} className="space-y-4">
+            {/* Modal Header */}
+            <div className="px-6 pt-5 pb-4 border-b border-[#EFEBF7] shrink-0">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#6B21A8] text-white flex items-center justify-center shrink-0 shadow-xs">
+                    <CheckCircle size={20} />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-lg font-extrabold text-[#1E1B2E] leading-tight">Relatório de Atendimento</h3>
+                    <p className="text-sm text-[#6B21A8] font-semibold truncate">{selectedClientForReport.name}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReportModalOpen(false)}
+                  className="p-1.5 text-[#6B6782] hover:text-[#1E1B2E] hover:bg-[#F5F4F9] rounded-lg transition-colors cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {/* Horizontal Purple Progress Stepper */}
+              <div className="mt-4 grid grid-cols-4 gap-1.5 text-[11px] font-bold">
+                <div className="py-1.5 px-2 rounded-lg bg-[#EFEBF7] text-[#581C87] text-center truncate">
+                  ✓ Planejada
+                </div>
+                <div className="py-1.5 px-2 rounded-lg bg-[#EFEBF7] text-[#581C87] text-center truncate">
+                  ✓ Deslocamento
+                </div>
+                <div className="py-1.5 px-2 rounded-lg bg-[#6B21A8] text-white text-center shadow-xs truncate">
+                  Em atendimento
+                </div>
+                <div className="py-1.5 px-2 rounded-lg bg-[#F5F4F9] text-[#948FA8] text-center truncate">
+                  Finalizada
+                </div>
+              </div>
+            </div>
+
+            <form onSubmit={handleSubmitReport} className="p-6 space-y-5 overflow-y-auto flex-1">
               
-              <div className="mb-1">
-                <label className="block text-sm font-medium text-gray-700 mb-2">Checklist de Tarefas (Obrigatório) *</label>
-                <div className="grid grid-cols-2 gap-2 bg-gray-50 p-3 rounded-lg border border-gray-200">
+              <div>
+                <div className="bg-[#EFEBF7] text-[#2E0B5C] font-bold text-xs uppercase tracking-wider px-3.5 py-2 rounded-lg mb-2.5">
+                  Checklist de Tarefas (Obrigatório) *
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 bg-[#FAF9FC] p-3.5 rounded-xl border border-[#E6E2F0]">
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.peneirar} onChange={e => setChecklist({...checklist, peneirar: e.target.checked})} className="w-4 h-4 text-primary rounded focus:ring-primary border-gray-300" />
-                    <span className="text-gray-700 text-sm">Peneirar</span>
+                    <input type="checkbox" checked={checklist.peneirar} onChange={e => setChecklist({...checklist, peneirar: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Peneirar</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.escovar} onChange={e => setChecklist({...checklist, escovar: e.target.checked})} className="w-4 h-4 text-primary rounded focus:ring-primary border-gray-300" />
-                    <span className="text-gray-700 text-sm">Escovar Paredes</span>
+                    <input type="checkbox" checked={checklist.escovar} onChange={e => setChecklist({...checklist, escovar: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Escovar Paredes</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.aspirar} onChange={e => setChecklist({...checklist, aspirar: e.target.checked})} className="w-4 h-4 text-primary rounded focus:ring-primary border-gray-300" />
-                    <span className="text-gray-700 text-sm">Aspirar</span>
+                    <input type="checkbox" checked={checklist.aspirar} onChange={e => setChecklist({...checklist, aspirar: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Aspirar</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.lavarFiltro} onChange={e => setChecklist({...checklist, lavarFiltro: e.target.checked})} className="w-4 h-4 text-primary rounded focus:ring-primary border-gray-300" />
-                    <span className="text-gray-700 text-sm">Lavar o Filtro</span>
+                    <input type="checkbox" checked={checklist.lavarFiltro} onChange={e => setChecklist({...checklist, lavarFiltro: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Lavar o Filtro</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.lavarCapa} onChange={e => setChecklist({...checklist, lavarCapa: e.target.checked})} className="w-4 h-4 text-primary rounded focus:ring-primary border-gray-300" />
-                    <span className="text-gray-700 text-sm">Lavar Capa</span>
+                    <input type="checkbox" checked={checklist.lavarCapa} onChange={e => setChecklist({...checklist, lavarCapa: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Lavar Capa</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.limparBordas} onChange={e => setChecklist({...checklist, limparBordas: e.target.checked})} className="w-4 h-4 text-primary rounded focus:ring-primary border-gray-300" />
-                    <span className="text-gray-700 text-sm">Limpar Bordas</span>
+                    <input type="checkbox" checked={checklist.limparBordas} onChange={e => setChecklist({...checklist, limparBordas: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Limpar Bordas</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.decantar} onChange={e => setChecklist({...checklist, decantar: e.target.checked})} className="w-4 h-4 text-primary rounded focus:ring-primary border-gray-300" />
-                    <span className="text-gray-700 text-sm">Decantar</span>
+                    <input type="checkbox" checked={checklist.decantar} onChange={e => setChecklist({...checklist, decantar: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Decantar</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.motorLigado} onChange={e => setChecklist({...checklist, motorLigado: e.target.checked})} className="w-4 h-4 text-primary rounded focus:ring-primary border-gray-300" />
-                    <span className="text-gray-700 text-sm">Motor Ligado</span>
+                    <input type="checkbox" checked={checklist.motorLigado} onChange={e => setChecklist({...checklist, motorLigado: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Motor Ligado</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.ausente} onChange={e => setChecklist({...checklist, ausente: e.target.checked})} className="w-4 h-4 text-red-500 rounded focus:ring-red-500 border-gray-300" />
-                    <span className="text-gray-700 text-sm font-medium">Ausente</span>
+                    <input type="checkbox" checked={checklist.ausente} onChange={e => setChecklist({...checklist, ausente: e.target.checked})} className="w-4 h-4 accent-red-600 rounded border-[#D8D0E8]" />
+                    <span className="text-red-700 text-sm font-semibold">Ausente</span>
                   </label>
                 </div>
               </div>
               
-              <div className="mb-4">
-                <label className="block text-sm font-medium text-gray-700 mb-2">Parâmetros Físico-Químicos da Água</label>
-                <div className="grid grid-cols-2 gap-3 bg-blue-50 p-3 rounded-lg border border-blue-100">
+              <div>
+                <div className="bg-[#EFEBF7] text-[#2E0B5C] font-bold text-xs uppercase tracking-wider px-3.5 py-2 rounded-lg mb-2.5">
+                  Parâmetros Físico-Químicos da Água
+                </div>
+                {selectedClientForReport && poolPreferences[selectedClientForReport.id]?.chlorineFree && (
+                  <div className="mb-2.5 rounded-xl bg-amber-50 border border-amber-300/80 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-900">
+                    <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <strong className="block font-bold">Piscina sem Cloro (Alergia / Tratamento alternativo)</strong>
+                      <span>Não adicionar cloro. Pode deixar em branco ou informar 0 ppm (será exibido como normal para o cliente).</span>
+                    </div>
+                  </div>
+                )}
+                <div className="grid grid-cols-2 gap-3 bg-[#FAF9FC] p-3.5 rounded-xl border border-[#E6E2F0]">
                   <div>
-                    <label className="block text-xs font-medium text-gray-600 mb-1">Cloro (ppm)</label>
+                    <label className="block text-xs font-semibold text-[#6B6782] mb-1">Cloro (ppm)</label>
                     <input 
                       type="text" 
                       inputMode="decimal"
                       pattern="[0-9]*[.,]?[0-9]*"
                       autoComplete="off"
-                      placeholder="Ex: 2.0" 
+                      placeholder={
+                        selectedClientForReport && poolPreferences[selectedClientForReport.id]?.chlorineFree
+                          ? '0 (Sem cloro)'
+                          : 'Ex: 2.0'
+                      }
                       value={parameters.cloro} 
                       onChange={e => handleNumericParamChange('cloro', e.target.value)}
                       onKeyDown={handleNumericKeyDown}
-                      className="w-full px-3 py-1.5 text-sm border border-gray-300 rounded focus:ring-primary focus:border-primary outline-none bg-white font-mono" 
+                      className="w-full px-3 py-2 text-sm border border-[#D8D0E8] rounded-lg focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none bg-white font-mono text-[#1E1B2E]" 
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-gray-600 mb-1">pH</label>
+                    <label className="block text-xs font-semibold text-[#6B6782] mb-1">pH</label>
                     <input 
                       type="text" 
                       inputMode="decimal"
@@ -3285,11 +3446,11 @@ export default function RoutesPage() {
                       value={parameters.ph} 
                       onChange={e => handleNumericParamChange('ph', e.target.value)}
                       onKeyDown={handleNumericKeyDown}
-                      className="w-full px-3 py-1.5 text-sm border border-gray-300 rounded focus:ring-primary focus:border-primary outline-none bg-white font-mono" 
+                      className="w-full px-3 py-2 text-sm border border-[#D8D0E8] rounded-lg focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none bg-white font-mono text-[#1E1B2E]" 
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-gray-600 mb-1">Alcalinidade</label>
+                    <label className="block text-xs font-semibold text-[#6B6782] mb-1">Alcalinidade</label>
                     <input 
                       type="text" 
                       inputMode="decimal"
@@ -3299,11 +3460,11 @@ export default function RoutesPage() {
                       value={parameters.alcalinidade} 
                       onChange={e => handleNumericParamChange('alcalinidade', e.target.value)}
                       onKeyDown={handleNumericKeyDown}
-                      className="w-full px-3 py-1.5 text-sm border border-gray-300 rounded focus:ring-primary focus:border-primary outline-none bg-white font-mono" 
+                      className="w-full px-3 py-2 text-sm border border-[#D8D0E8] rounded-lg focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none bg-white font-mono text-[#1E1B2E]" 
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-gray-600 mb-1">Ácido Cianúrico</label>
+                    <label className="block text-xs font-semibold text-[#6B6782] mb-1">Ácido Cianúrico</label>
                     <input 
                       type="text" 
                       inputMode="decimal"
@@ -3313,80 +3474,87 @@ export default function RoutesPage() {
                       value={parameters.acidoCianurico} 
                       onChange={e => handleNumericParamChange('acidoCianurico', e.target.value)}
                       onKeyDown={handleNumericKeyDown}
-                      className="w-full px-3 py-1.5 text-sm border border-gray-300 rounded focus:ring-primary focus:border-primary outline-none bg-white font-mono" 
+                      className="w-full px-3 py-2 text-sm border border-[#D8D0E8] rounded-lg focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none bg-white font-mono text-[#1E1B2E]" 
                     />
                   </div>
                 </div>
               </div>
 
-              <div className="mb-4">
-                <label className="block text-sm font-medium text-gray-700 mb-2">Produtos Utilizados</label>
-                <div className="grid grid-cols-2 gap-2 bg-green-50 p-3 rounded-lg border border-green-100">
+              <div>
+                <div className="bg-[#EFEBF7] text-[#2E0B5C] font-bold text-xs uppercase tracking-wider px-3.5 py-2 rounded-lg mb-2.5">
+                  Produtos Utilizados
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 bg-[#FAF9FC] p-3.5 rounded-xl border border-[#E6E2F0]">
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.cloroGranulado} onChange={e => setProducts({...products, cloroGranulado: e.target.checked})} className="w-4 h-4 text-green-600 rounded focus:ring-green-500 border-gray-300" />
-                    <span className="text-gray-700 text-sm">Cloro Granulado</span>
+                    <input type="checkbox" checked={products.cloroGranulado} onChange={e => setProducts({...products, cloroGranulado: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Cloro Granulado</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.cloroPastilha} onChange={e => setProducts({...products, cloroPastilha: e.target.checked})} className="w-4 h-4 text-green-600 rounded focus:ring-green-500 border-gray-300" />
-                    <span className="text-gray-700 text-sm">Cloro Pastilha</span>
+                    <input type="checkbox" checked={products.cloroPastilha} onChange={e => setProducts({...products, cloroPastilha: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Cloro Pastilha</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.algicida} onChange={e => setProducts({...products, algicida: e.target.checked})} className="w-4 h-4 text-green-600 rounded focus:ring-green-500 border-gray-300" />
-                    <span className="text-gray-700 text-sm">Algicida</span>
+                    <input type="checkbox" checked={products.algicida} onChange={e => setProducts({...products, algicida: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Algicida</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.clarificante} onChange={e => setProducts({...products, clarificante: e.target.checked})} className="w-4 h-4 text-green-600 rounded focus:ring-green-500 border-gray-300" />
-                    <span className="text-gray-700 text-sm">Clarificante</span>
+                    <input type="checkbox" checked={products.clarificante} onChange={e => setProducts({...products, clarificante: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Clarificante</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.barrilha} onChange={e => setProducts({...products, barrilha: e.target.checked})} className="w-4 h-4 text-green-600 rounded focus:ring-green-500 border-gray-300" />
-                    <span className="text-gray-700 text-sm">Barrilha</span>
+                    <input type="checkbox" checked={products.barrilha} onChange={e => setProducts({...products, barrilha: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Barrilha</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.sulfatoAluminio} onChange={e => setProducts({...products, sulfatoAluminio: e.target.checked})} className="w-4 h-4 text-green-600 rounded focus:ring-green-500 border-gray-300" />
-                    <span className="text-gray-700 text-sm">Sulfato de Alumínio</span>
+                    <input type="checkbox" checked={products.sulfatoAluminio} onChange={e => setProducts({...products, sulfatoAluminio: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Sulfato de Alumínio</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.sulfatoCobre} onChange={e => setProducts({...products, sulfatoCobre: e.target.checked})} className="w-4 h-4 text-green-600 rounded focus:ring-green-500 border-gray-300" />
-                    <span className="text-gray-700 text-sm">Sulfato de Cobre</span>
+                    <input type="checkbox" checked={products.sulfatoCobre} onChange={e => setProducts({...products, sulfatoCobre: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Sulfato de Cobre</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.elevadorAlcalinidade} onChange={e => setProducts({...products, elevadorAlcalinidade: e.target.checked})} className="w-4 h-4 text-green-600 rounded focus:ring-green-500 border-gray-300" />
-                    <span className="text-gray-700 text-sm">Elevador de Alc.</span>
+                    <input type="checkbox" checked={products.elevadorAlcalinidade} onChange={e => setProducts({...products, elevadorAlcalinidade: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Elevador de Alc.</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.redutorPh} onChange={e => setProducts({...products, redutorPh: e.target.checked})} className="w-4 h-4 text-green-600 rounded focus:ring-green-500 border-gray-300" />
-                    <span className="text-gray-700 text-sm">Redutor de pH</span>
+                    <input type="checkbox" checked={products.redutorPh} onChange={e => setProducts({...products, redutorPh: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Redutor de pH</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.peroxidoHidrogenio} onChange={e => setProducts({...products, peroxidoHidrogenio: e.target.checked})} className="w-4 h-4 text-green-600 rounded focus:ring-green-500 border-gray-300" />
-                    <span className="text-gray-700 text-sm">Peróxido de Hid.</span>
+                    <input type="checkbox" checked={products.peroxidoHidrogenio} onChange={e => setProducts({...products, peroxidoHidrogenio: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Peróxido de Hid.</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.hipoclorito} onChange={e => setProducts({...products, hipoclorito: e.target.checked})} className="w-4 h-4 text-green-600 rounded focus:ring-green-500 border-gray-300" />
-                    <span className="text-gray-700 text-sm">Hipoclorito</span>
+                    <input type="checkbox" checked={products.hipoclorito} onChange={e => setProducts({...products, hipoclorito: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <span className="text-[#1E1B2E] text-sm">Hipoclorito</span>
                   </label>
                 </div>
               </div>
               
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Observações da Visita</label>
+                <div className="bg-[#EFEBF7] text-[#2E0B5C] font-bold text-xs uppercase tracking-wider px-3.5 py-2 rounded-lg mb-2.5">
+                  Observações da Visita
+                </div>
                 <textarea
-                  rows={4}
+                  rows={3}
                   value={reportNotes}
                   onChange={(e) => setReportNotes(e.target.value)}
                   placeholder="Descreva o que foi feito, problemas encontrados, etc."
-                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-primary outline-none transition-colors resize-none"
+                  className="w-full px-3.5 py-2.5 border border-[#D8D0E8] rounded-xl text-sm text-[#1E1B2E] focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none transition-colors resize-none"
                 ></textarea>
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Fotos (Tiradas: {reportPhotos.length} {selectedClientForReport?.poolCount ? `/ Esperadas: ${selectedClientForReport.poolCount}` : ''})
-                </label>
-                <div className="mt-1 flex flex-wrap items-center gap-2">
-                  <label className="cursor-pointer bg-gray-100 hover:bg-gray-200 text-gray-700 px-4 py-2 rounded-lg flex items-center transition-colors">
-                    <Camera size={18} className="mr-2" />
+                <div className="bg-[#EFEBF7] text-[#2E0B5C] font-bold text-xs uppercase tracking-wider px-3.5 py-2 rounded-lg mb-2.5 flex items-center justify-between">
+                  <span>Fotos do Atendimento</span>
+                  <span className="text-[11px] font-semibold text-[#6B21A8]">
+                    Tiradas: {reportPhotos.length} {selectedClientForReport?.poolCount ? `/ Esperadas: ${selectedClientForReport.poolCount}` : ''}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="cursor-pointer bg-white border border-[#D8D0E8] hover:bg-[#F5F0FF] text-[#5B21B6] px-4 py-2 rounded-lg flex items-center transition-colors text-sm font-semibold">
+                    <Camera size={16} className="mr-2" />
                     Tirar Foto
                     <input 
                       type="file" 
@@ -3396,8 +3564,8 @@ export default function RoutesPage() {
                       className="hidden" 
                     />
                   </label>
-                  <label className="cursor-pointer bg-gray-100 hover:bg-gray-200 text-gray-700 px-4 py-2 rounded-lg flex items-center transition-colors">
-                    <ImageIcon size={18} className="mr-2" />
+                  <label className="cursor-pointer bg-white border border-[#D8D0E8] hover:bg-[#F5F0FF] text-[#5B21B6] px-4 py-2 rounded-lg flex items-center transition-colors text-sm font-semibold">
+                    <ImageIcon size={16} className="mr-2" />
                     Enviar da Galeria
                     <input 
                       type="file" 
@@ -3408,10 +3576,10 @@ export default function RoutesPage() {
                   </label>
                 </div>
                 {reportPhotos.length > 0 && (
-                  <div className="mt-4 flex gap-2 overflow-x-auto pb-2">
+                  <div className="mt-3.5 flex gap-2.5 overflow-x-auto pb-2">
                     {reportPhotos.map((photo, index) => (
                       <div key={index} className="relative inline-block shrink-0">
-                        <img src={photo} alt={`Preview ${index}`} className="h-32 w-auto rounded-lg border border-gray-200 object-cover" />
+                        <img src={photo} alt={`Preview ${index}`} className="h-28 w-auto rounded-xl border border-[#E6E2F0] object-cover" />
                         <button
                           type="button"
                           onClick={() => {
@@ -3419,7 +3587,7 @@ export default function RoutesPage() {
                             setReportPhotos(newPhotos);
                             if (newPhotos.length === 0) setPhotoDate(null);
                           }}
-                          className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full w-6 h-6 flex items-center justify-center text-xs font-bold hover:bg-red-600 shadow"
+                          className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full w-6 h-6 flex items-center justify-center text-xs font-bold hover:bg-red-600 shadow cursor-pointer"
                         >
                           X
                         </button>
@@ -3428,50 +3596,50 @@ export default function RoutesPage() {
                   </div>
                 )}
                 {photoDate && reportPhotos.length > 0 && (
-                  <p className="mt-2 text-xs text-gray-500">
-                    <span className="font-semibold">Horário da visita:</span> {photoDate.toLocaleString('pt-BR')} (extraído da foto)
+                  <p className="mt-2 text-xs text-[#6B6782]">
+                    <span className="font-semibold text-[#1E1B2E]">Horário da visita:</span> {photoDate.toLocaleString('pt-BR')} (extraído da foto)
                   </p>
                 )}
               </div>
 
               {selectedClientForReport?.isOneOffJob && (
-                <div className="p-4 bg-orange-50 border border-orange-200 rounded-lg space-y-3">
-                  <label className="flex items-center space-x-2 text-orange-900 font-medium">
+                <div className="p-4 bg-orange-50 border border-orange-200 rounded-xl space-y-3">
+                  <label className="flex items-center space-x-2 text-orange-900 font-semibold text-sm">
                     <input 
                       type="checkbox" 
                       checked={needsReturn} 
                       onChange={(e) => setNeedsReturn(e.target.checked)} 
-                      className="rounded text-orange-600 focus:ring-orange-500 w-4 h-4 cursor-pointer"
+                      className="rounded accent-orange-600 w-4 h-4 cursor-pointer"
                     />
                     <span>Agendar Retorno</span>
                   </label>
                   {needsReturn && (
                     <div>
-                      <label className="block text-sm font-medium text-orange-800 mb-1">Data do Retorno</label>
+                      <label className="block text-xs font-semibold text-orange-800 mb-1">Data do Retorno</label>
                       <input 
                         type="date" 
                         required={needsReturn}
                         value={returnDate} 
                         onChange={(e) => setReturnDate(e.target.value)} 
-                        className="w-full px-4 py-2 border border-orange-300 rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-orange-500 outline-none"
+                        className="w-full px-3.5 py-2 border border-orange-300 rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-orange-500 outline-none bg-white"
                       />
                     </div>
                   )}
                 </div>
               )}
 
-              <div className="pt-4 flex justify-end space-x-3 border-t border-gray-100">
+              <div className="pt-4 flex justify-end space-x-3 border-t border-[#EFEBF7]">
                 <button
                   type="button"
                   onClick={() => setReportModalOpen(false)}
-                  className="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
+                  className="px-4 py-2.5 bg-white border border-[#D8D0E8] text-[#5B21B6] hover:bg-[#F5F0FF] rounded-lg font-semibold text-sm transition-colors cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={submittingReport || !(checklist.peneirar || checklist.escovar || checklist.aspirar || checklist.lavarFiltro || checklist.lavarCapa || checklist.limparBordas || checklist.decantar || checklist.motorLigado || checklist.ausente)}
-                  className="px-6 py-2 bg-primary text-white rounded-lg hover:bg-primary-light transition-colors disabled:opacity-50 flex items-center"
+                  className="px-6 py-2.5 bg-[#6B21A8] hover:bg-[#581C87] text-white rounded-lg font-semibold text-sm shadow-xs transition-colors disabled:opacity-50 flex items-center cursor-pointer"
                 >
                   {submittingReport ? 'Salvando...' : 'Finalizar Atendimento'}
                 </button>
@@ -3483,24 +3651,24 @@ export default function RoutesPage() {
 
       {/* Confirm Send Report Popup */}
       {confirmSendReportPopupOpen && (
-        <div className="fixed inset-0 bg-black/50 z-[60] flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl p-6 max-w-sm w-full shadow-2xl">
-            <h3 className="text-xl font-bold text-gray-900 mb-2">Enviar Relatório?</h3>
-            <p className="text-gray-600 mb-6">
+        <div className="fixed inset-0 bg-[#1E1B2E]/60 backdrop-blur-xs z-[60] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full shadow-2xl border border-[#E6E2F0]">
+            <h3 className="text-xl font-extrabold text-[#1E1B2E] mb-2">Enviar Relatório?</h3>
+            <p className="text-[#6B6782] text-sm mb-6">
               Deseja enviar o relatório para o cliente?
             </p>
             <div className="flex justify-end space-x-3">
               <button
                 type="button"
                 onClick={() => processReportSubmission(false)}
-                className="px-6 py-2 bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300 transition-colors font-medium"
+                className="px-5 py-2.5 bg-white border border-[#D8D0E8] text-[#5B21B6] rounded-lg hover:bg-[#F5F0FF] transition-colors font-semibold text-sm cursor-pointer"
               >
                 Não
               </button>
               <button
                 type="button"
                 onClick={() => processReportSubmission(true)}
-                className="px-6 py-2 bg-primary text-white rounded-lg hover:bg-primary-light transition-colors font-medium"
+                className="px-5 py-2.5 bg-[#6B21A8] text-white rounded-lg hover:bg-[#581C87] transition-colors font-semibold text-sm cursor-pointer"
               >
                 Sim
               </button>

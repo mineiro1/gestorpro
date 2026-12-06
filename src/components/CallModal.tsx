@@ -562,14 +562,14 @@ export default function CallModal({ call, onClose }: CallModalProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-fadeIn">
-      <div className="relative w-full max-w-sm bg-gradient-to-b from-gray-900 via-gray-800 to-gray-950 text-white rounded-3xl p-6 shadow-2xl border border-gray-700/50 flex flex-col items-center text-center">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#1E1B2E]/80 backdrop-blur-md animate-fadeIn">
+      <div className="relative w-full max-w-sm bg-gradient-to-b from-[#2E0B5C] via-[#24074A] to-[#1A0538] text-white rounded-3xl p-6 shadow-2xl border border-white/15 flex flex-col items-center text-center">
         
         {/* Top Status Badge */}
         <div className="mb-6">
           {callStatus === 'dialing' && (
-            <div className="inline-flex items-center px-3 py-1 rounded-full bg-blue-500/20 text-blue-300 text-xs font-medium animate-pulse border border-blue-500/30">
-              <span className="w-2 h-2 rounded-full bg-blue-400 mr-2 animate-ping" />
+            <div className="inline-flex items-center px-3 py-1 rounded-full bg-[#7C3AED]/25 text-[#E9D5FF] text-xs font-medium animate-pulse border border-[#A855F7]/40">
+              <span className="w-2 h-2 rounded-full bg-[#C084FC] mr-2 animate-ping" />
               Iniciando conexão de voz...
             </div>
           )}
@@ -600,7 +600,7 @@ export default function CallModal({ call, onClose }: CallModalProps) {
                 ? remoteVolume > 0.05
                   ? 'bg-gradient-to-tr from-emerald-500 to-green-400 ring-4 ring-emerald-400/40 shadow-emerald-500/40 scale-105'
                   : 'bg-gradient-to-tr from-emerald-600 to-teal-500 shadow-emerald-500/20'
-                : 'bg-gradient-to-tr from-blue-600 to-indigo-500 shadow-blue-500/20 animate-pulse'
+                : 'bg-gradient-to-tr from-[#6B21A8] to-[#A855F7] shadow-[#7C3AED]/30 animate-pulse'
             }`}
           >
             {call.avatarUrl ? (
@@ -701,8 +701,8 @@ export default function CallModal({ call, onClose }: CallModalProps) {
             disabled={callStatus === 'ended'}
             className={`flex flex-col items-center justify-center w-14 h-14 rounded-full transition-all duration-200 ${
               isSpeakerOn
-                ? 'bg-blue-500/20 text-blue-400 border border-blue-500/40 ring-2 ring-blue-500/20'
-                : 'bg-gray-800/80 hover:bg-gray-700 text-gray-200 border border-gray-700'
+                ? 'bg-[#7C3AED]/30 text-[#E9D5FF] border border-[#A855F7]/50 ring-2 ring-[#7C3AED]/25'
+                : 'bg-white/10 hover:bg-white/15 text-gray-200 border border-white/15'
             }`}
             title={isSpeakerOn ? 'Viva-voz Ativado' : 'Fone de Ouvido'}
           >

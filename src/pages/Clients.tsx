@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
+import { confirmDialog, toast } from '../lib/feedbackBus';
 import { 
   openWhatsApp, 
   sendMetaMessage, 
@@ -15,10 +16,18 @@ import { generateReceiptImageBase64, copyReceiptImageToClipboard } from '../lib/
 import { 
   Edit, Trash2, Plus, DollarSign, RotateCcw, Package, Search, 
   MessageCircle, PlusCircle, Phone, RefreshCw, X, Send, Check, 
-  CheckCircle, AlertCircle 
+  CheckCircle, AlertCircle, Users, FileText, Loader2
 } from 'lucide-react';
 import { useRealtimeUpdates } from '../hooks/useRealtimeUpdates';
 import { useCall } from '../contexts/CallContext';
+import { ClientsListSkeleton } from '../components/SkeletonLoaders';
+import NfseEmitPromptModal, { type NfsePromptTarget } from '../components/NfseEmitPromptModal';
+import {
+  listNfseInvoices,
+  sendLatestNfseViaWhatsapp,
+  triggerNfsePdfDownload,
+  type NfseInvoiceRecord,
+} from '../lib/nfseApi';
 
 export default function Clients() {
   const { userProfile, isAdmin, isManager } = useAuth();
@@ -62,6 +71,27 @@ export default function Clients() {
   const [filterActive, setFilterActive] = useState(true);
   const [hardDeleteModalOpen, setHardDeleteModalOpen] = useState(false);
   const [clientToHardDelete, setClientToHardDelete] = useState<any>(null);
+
+  // NFS-e state (prompt após baixa + última nota salva por cliente para botão "Enviar Nota")
+  const [nfsePromptTarget, setNfsePromptTarget] = useState<NfsePromptTarget | null>(null);
+  const [latestInvoiceByClient, setLatestInvoiceByClient] = useState<Record<string, NfseInvoiceRecord>>({});
+  const [sendingNfseClientId, setSendingNfseClientId] = useState<string | null>(null);
+
+  const refreshLatestInvoices = useCallback(async () => {
+    if (!userProfile?.uid || (!isAdmin && !isManager)) return;
+    try {
+      const invoices = await listNfseInvoices();
+      const map: Record<string, NfseInvoiceRecord> = {};
+      for (const inv of invoices) {
+        if (inv.status === 'autorizada' && !map[inv.clientId]) {
+          map[inv.clientId] = inv;
+        }
+      }
+      setLatestInvoiceByClient(map);
+    } catch (err) {
+      console.warn('[Clients] Falha ao carregar notas fiscais salvas:', err);
+    }
+  }, [userProfile?.uid, isAdmin, isManager]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -162,6 +192,7 @@ export default function Clients() {
 
   useEffect(() => {
     fetchClientsAndPayments();
+    refreshLatestInvoices();
 
     const adminId = isAdmin ? userProfile?.uid : userProfile?.adminId;
     if (!adminId) return;
@@ -425,7 +456,11 @@ export default function Clients() {
         return true;
       } catch (err: any) {
         console.error(err);
-        if (confirm(`Falha no AstraCalls (${err.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar o recibo manualmente?`)) {
+        if (await confirmDialog({
+          title: 'Envio manual pelo WhatsApp',
+          message: `Falha no AstraCalls (${err.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar o recibo manualmente?`,
+          confirmLabel: 'Abrir WhatsApp',
+        })) {
           if (receiptImageBase64) copyReceiptImageToClipboard(receiptImageBase64);
           openWhatsApp(`55${cleanPhone}`, message);
         }
@@ -438,7 +473,11 @@ export default function Clients() {
         return true;
       } catch (err: any) {
         console.error(err);
-        if (confirm(`Falha na API Meta (${err.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar o recibo manualmente?`)) {
+        if (await confirmDialog({
+          title: 'Envio manual pelo WhatsApp',
+          message: `Falha na API Meta (${err.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar o recibo manualmente?`,
+          confirmLabel: 'Abrir WhatsApp',
+        })) {
           if (receiptImageBase64) copyReceiptImageToClipboard(receiptImageBase64);
           openWhatsApp(`55${cleanPhone}`, message);
         }
@@ -451,7 +490,11 @@ export default function Clients() {
         return true;
       } catch (err: any) {
         console.error(err);
-        if (confirm(`Falha na Evolution API (${err.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar o recibo manualmente?`)) {
+        if (await confirmDialog({
+          title: 'Envio manual pelo WhatsApp',
+          message: `Falha na Evolution API (${err.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar o recibo manualmente?`,
+          confirmLabel: 'Abrir WhatsApp',
+        })) {
           if (receiptImageBase64) copyReceiptImageToClipboard(receiptImageBase64);
           openWhatsApp(`55${cleanPhone}`, message);
         }
@@ -525,7 +568,7 @@ export default function Clients() {
       }
 
       const currentAdminId = userProfile.role === 'admin' ? userProfile.uid : userProfile.adminId;
-      const { error: insertError } = await supabase.from('payments').insert({
+      const { data: insertedPayment, error: insertError } = await supabase.from('payments').insert({
         admin_id: currentAdminId,
         client_id: clientToPay.id,
         amount: totalAmountPaid,
@@ -540,7 +583,7 @@ export default function Clients() {
         status: 'pago',
         paid_date: new Date().toISOString().split('T')[0],
         due_date: clientToPay.dueDate || new Date().toISOString().split('T')[0]
-      });
+      }).select('id').single();
       
       if(insertError) throw new Error(insertError.message);
 
@@ -559,15 +602,71 @@ export default function Clients() {
         );
       }
 
+      const settledTarget: NfsePromptTarget = {
+        clientId: clientToPay.id,
+        clientName: clientToPay.name,
+        clientDocument: clientToPay.cpf_cnpj || '',
+        paymentId: insertedPayment?.id || null,
+        amount: totalAmountPaid,
+        refMonth,
+        refYear,
+      };
+
       setPaymentModalOpen(false);
       setClientToPay(null);
       setCustomReceiptMessage('');
       fetchClientsAndPayments(true);
+      setNfsePromptTarget(settledTarget);
     } catch (error: any) {
       console.error(error);
-      alert("Erro ao registrar pagamento: " + (error.message || "Verifique o console."));
+      toast.error("Erro ao registrar pagamento: " + (error.message || "Verifique o console."));
     } finally {
       setIsSubmittingPayment(false);
+    }
+  };
+
+  const handleSendLatestInvoice = async (client: any) => {
+    const latestInvoice = latestInvoiceByClient[client.id];
+    if (!latestInvoice) {
+      toast.warning(
+        `Nenhuma NFS-e emitida e salva encontrada para ${client.name}. Ao dar baixa em um pagamento, clique em "Sim, gerar NFS-e" para salvá-la automaticamente.`,
+        'Nenhuma Nota Fiscal Salva'
+      );
+      return;
+    }
+
+    if (!client.phone) {
+      toast.warning(`O cliente ${client.name} não possui WhatsApp/telefone cadastrado.`);
+      return;
+    }
+
+    setSendingNfseClientId(client.id);
+    try {
+      const result = await sendLatestNfseViaWhatsapp(client.id, latestInvoice.id);
+      if (result.invoice) {
+        setLatestInvoiceByClient((prev) => ({ ...prev, [client.id]: result.invoice }));
+      }
+
+      if (result.mode === 'manual') {
+        try {
+          await triggerNfsePdfDownload(result.invoice);
+        } catch {}
+        const cleanPhone = String(result.phone || client.phone).replace(/\D/g, '');
+        openWhatsApp(`55${cleanPhone}`, result.message);
+        toast.success(
+          `WhatsApp aberto com a mensagem pronta e o PDF da NFS-e nº ${result.invoice.numeroNfse} foi baixado para anexar na conversa.`,
+          'Envio Manual Preparado'
+        );
+      } else {
+        toast.success(
+          result.message || `NFS-e nº ${result.invoice.numeroNfse} enviada em PDF para ${client.name} via WhatsApp!`,
+          'Nota Fiscal Enviada'
+        );
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Não foi possível enviar a nota fiscal pelo WhatsApp.', 'Erro ao Enviar Nota');
+    } finally {
+      setSendingNfseClientId(null);
     }
   };
 
@@ -619,7 +718,10 @@ export default function Clients() {
     }
   };
 
-  if (loading) return <div>Carregando clientes...</div>;
+  if (loading) return <ClientsListSkeleton />;
+
+  const activeCount = clients.filter(c => c.active).length;
+  const inactiveCount = clients.filter(c => !c.active).length;
 
   const filteredClients = clients.filter(client => {
     const matchesSearch = client.name.toLowerCase().includes(searchTerm.toLowerCase()) || (client.phone && client.phone.includes(searchTerm));
@@ -631,228 +733,308 @@ export default function Clients() {
   const paginatedClients = filteredClients.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
 
   return (
-    <div>
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 space-y-4 sm:space-y-0">
-        <h1 className="text-2xl font-bold text-gray-800">Clientes</h1>
-        
-        <div className="flex items-center space-x-3 w-full sm:w-auto">
-          <button
-            onClick={() => fetchClientsAndPayments(true)}
-            disabled={isRefreshing}
-            className="flex items-center justify-center bg-white border border-gray-200 text-gray-700 px-3 py-2 rounded-lg hover:bg-gray-50 active:bg-gray-100 transition-all shadow-sm font-medium text-sm shrink-0 disabled:opacity-60"
-            title="Atualizar lista de clientes"
-          >
-            <RefreshCw size={17} className={`mr-1.5 text-primary ${isRefreshing ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">{isRefreshing ? 'Atualizando...' : 'Atualizar'}</span>
-          </button>
+    <div className="space-y-5">
+      {/* Main Card Container with Royal Purple Top Bar */}
+      <div className="rs-card overflow-visible">
+        <div className="h-1.5 w-full bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED] rounded-t-2xl" />
 
-          <div className="relative w-full sm:w-64">
-            <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-              <Search size={18} className="text-gray-400" />
+        {/* Page Header */}
+        <div className="p-5 sm:p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-[#EFEBF7] dark:border-[#2E2348]">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-[#6B21A8] text-white flex items-center justify-center shadow-xs shrink-0">
+              <Users size={22} />
             </div>
-            <input
-              type="text"
-              placeholder="Buscar por nome ou telefone..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="pl-10 w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-primary outline-none transition-colors text-sm"
-            />
+            <div>
+              <h1 className="text-xl sm:text-2xl font-extrabold text-[#1E1B2E] dark:text-[#F4F1FA] tracking-tight">Clientes</h1>
+              <p className="text-xs sm:text-sm text-[#6B6782] dark:text-[#A89EC0]">Gerencie sua base de clientes, contratos e atendimentos.</p>
+            </div>
           </div>
-          {isAdmin && (
-            <Link
-              to="/clients/new"
-              className="bg-primary text-white px-4 py-2 rounded-lg flex items-center hover:bg-primary-light transition-colors whitespace-nowrap text-sm font-medium shadow-sm"
+
+          <div className="flex items-center gap-2.5 w-full sm:w-auto justify-end">
+            <button
+              onClick={() => fetchClientsAndPayments(true)}
+              disabled={isRefreshing}
+              className="flex items-center justify-center bg-white dark:bg-[#1E1631] border border-[#D8D0E8] dark:border-[#342754] text-[#5B21B6] dark:text-[#D8B4FE] px-3.5 py-2 rounded-lg hover:bg-[#F5F0FF] dark:hover:bg-[#2A1D47] transition-all font-semibold text-sm shrink-0 disabled:opacity-60 whitespace-nowrap cursor-pointer"
+              title="Atualizar lista de clientes"
             >
-              <Plus size={18} className="mr-1.5" />
-              Novo Cliente
-            </Link>
-          )}
-        </div>
-      </div>
+              <RefreshCw size={16} className={`mr-1.5 text-[#6B21A8] dark:text-[#C084FC] ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span>{isRefreshing ? 'Atualizando...' : 'Atualizar'}</span>
+            </button>
 
-      {/* Toast Feedback */}
-      {receiptToast && (
-        <div className={`mb-6 p-4 rounded-xl border flex items-center justify-between shadow-md transition-all ${
-          receiptToast.isError 
-            ? 'bg-red-50 border-red-200 text-red-800' 
-            : 'bg-emerald-50 border-emerald-300 text-emerald-900'
-        }`}>
-          <div className="flex items-center gap-2.5 text-sm font-semibold">
-            {receiptToast.isError ? (
-              <AlertCircle size={20} className="text-red-600 shrink-0" />
-            ) : (
-              <CheckCircle size={20} className="text-emerald-600 shrink-0" />
+            {isAdmin && (
+              <Link
+                to="/clients/new"
+                className="bg-[#6B21A8] hover:bg-[#581C87] text-white px-4 py-2 rounded-lg flex items-center transition-colors whitespace-nowrap text-sm font-semibold shadow-xs shrink-0"
+              >
+                <Plus size={18} className="mr-1.5" />
+                Novo Cliente
+              </Link>
             )}
-            <span>{receiptToast.text}</span>
           </div>
-          <button
-            onClick={() => setReceiptToast(null)}
-            className="text-gray-400 hover:text-gray-600 p-1 cursor-pointer"
-          >
-            <X size={16} />
-          </button>
         </div>
-      )}
 
-      <div className="flex border-b border-gray-200 mb-6">
-         <button
-            onClick={() => setFilterActive(true)}
-            className={`py-2 px-4 border-b-2 font-medium text-sm transition-colors ${filterActive ? 'border-primary text-primary' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
-         >
-            Ativos
-         </button>
-         <button
-            onClick={() => setFilterActive(false)}
-            className={`py-2 px-4 border-b-2 font-medium text-sm transition-colors ${!filterActive ? 'border-primary text-primary' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
-         >
-            Inativos
-         </button>
-      </div>
+        {/* Toast Feedback */}
+        {receiptToast && (
+          <div className={`mx-5 sm:mx-6 mt-4 p-4 rounded-xl border flex items-center justify-between shadow-xs transition-all ${
+            receiptToast.isError 
+              ? 'bg-red-50 border-red-200 text-red-800' 
+              : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+          }`}>
+            <div className="flex items-center gap-2.5 text-sm font-semibold">
+              {receiptToast.isError ? (
+                <AlertCircle size={20} className="text-red-600 shrink-0" />
+              ) : (
+                <CheckCircle size={20} className="text-emerald-600 shrink-0" />
+              )}
+              <span>{receiptToast.text}</span>
+            </div>
+            <button
+              onClick={() => setReceiptToast(null)}
+              className="text-gray-400 hover:text-gray-600 p-1 cursor-pointer"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        )}
 
-      <div className="bg-white rounded-xl shadow-sm overflow-hidden">
+        {/* Sticky Tabs + Filter & Search Bar */}
+        <div className="sticky top-0 z-20 bg-white/95 dark:bg-[#171126]/95 backdrop-blur-md border-b border-[#EFEBF7] dark:border-[#2E2348]">
+          <div className="px-5 sm:px-6 flex items-center gap-6 border-b border-[#EFEBF7] dark:border-[#2E2348]">
+            <button
+              onClick={() => setFilterActive(true)}
+              className={`py-3.5 border-b-2 font-semibold text-sm transition-colors whitespace-nowrap cursor-pointer ${
+                filterActive
+                  ? 'border-[#6B21A8] dark:border-[#A855F7] text-[#6B21A8] dark:text-[#D8B4FE]'
+                  : 'border-transparent text-[#6B6782] dark:text-[#A89EC0] hover:text-[#2E0B5C] dark:hover:text-white'
+              }`}
+            >
+              Ativos ({activeCount})
+            </button>
+            <button
+              onClick={() => setFilterActive(false)}
+              className={`py-3.5 border-b-2 font-semibold text-sm transition-colors whitespace-nowrap cursor-pointer ${
+                !filterActive
+                  ? 'border-[#6B21A8] dark:border-[#A855F7] text-[#6B21A8] dark:text-[#D8B4FE]'
+                  : 'border-transparent text-[#6B6782] dark:text-[#A89EC0] hover:text-[#2E0B5C] dark:hover:text-white'
+              }`}
+            >
+              Inativos ({inactiveCount})
+            </button>
+          </div>
+
+          <div className="p-4 sm:px-6 bg-[#FAF9FC]/90 dark:bg-[#1E1631]/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="relative w-full sm:max-w-md">
+              <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none">
+                <Search size={17} className="text-[#8E87A8] dark:text-[#968AB0]" />
+              </div>
+              <input
+                type="text"
+                placeholder="Pesquisar clientes por nome ou telefone..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="pl-10 w-full px-4 py-2 bg-white dark:bg-[#171126] border border-[#DCD6E8] dark:border-[#342754] rounded-lg focus:ring-2 focus:ring-[#7C3AED]/20 focus:border-[#6B21A8] dark:focus:border-[#9333EA] outline-none transition-all text-sm text-[#1E1B2E] dark:text-[#F4F1FA] placeholder-[#9B95B0] dark:placeholder-[#7A6F94]"
+              />
+            </div>
+            <span className="text-xs font-medium text-[#6B6782] dark:text-[#A89EC0] tabular-nums">
+              Mostrando {filteredClients.length === 0 ? 0 : (currentPage - 1) * itemsPerPage + 1}–{Math.min(currentPage * itemsPerPage, filteredClients.length)} de {filteredClients.length} clientes
+            </span>
+          </div>
+        </div>
+
+        {/* Table */}
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="bg-slate-50 border-b border-slate-200">
-                <th className="p-4 font-bold text-slate-800">Nome</th>
-                <th className="p-4 font-bold text-slate-800">Telefone</th>
+              <tr className="bg-[#FAF9FC] dark:bg-[#1E1631] border-b border-[#EFEBF7] dark:border-[#2E2348]">
+                <th className="py-3.5 px-5 text-xs font-bold text-[#4B4463] dark:text-[#C4B8DC] uppercase tracking-wider">Cliente</th>
+                <th className="py-3.5 px-4 text-xs font-bold text-[#4B4463] dark:text-[#C4B8DC] uppercase tracking-wider">Telefone</th>
                 {(isAdmin || isManager) && (
                   <>
-                    <th className="p-4 font-bold text-slate-800">Mensalidade</th>
-                    <th className="p-4 font-bold text-slate-800">Vencimento</th>
+                    <th className="py-3.5 px-4 text-xs font-bold text-[#4B4463] dark:text-[#C4B8DC] uppercase tracking-wider">Mensalidade</th>
+                    <th className="py-3.5 px-4 text-xs font-bold text-[#4B4463] dark:text-[#C4B8DC] uppercase tracking-wider">Vencimento</th>
                   </>
                 )}
-                <th className="p-4 font-bold text-slate-800 text-right">Ações</th>
+                <th className="py-3.5 px-4 text-xs font-bold text-[#4B4463] dark:text-[#C4B8DC] uppercase tracking-wider">Status</th>
+                <th className="py-3.5 px-5 text-xs font-bold text-[#4B4463] dark:text-[#C4B8DC] uppercase tracking-wider text-right">Ações</th>
               </tr>
             </thead>
-            <tbody className="text-slate-900">
+            <tbody className="text-[#1E1B2E] dark:text-[#F4F1FA] divide-y divide-[#F1EEF8] dark:divide-[#261C3D]">
               {paginatedClients.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="p-4 text-center text-slate-500">
+                  <td colSpan={6} className="p-8 text-center text-[#6B6782] text-sm">
                     {clients.length === 0 ? 'Nenhum cliente cadastrado.' : 'Nenhum cliente encontrado na busca.'}
                   </td>
                 </tr>
               ) : (
                 paginatedClients.map((client) => (
-                  <tr key={client.id} className="border-b border-slate-100 hover:bg-slate-50">
-                    <td className="p-4 font-bold text-slate-900">{client.name}</td>
-                    <td className="p-4 text-slate-700 font-medium">{client.phone}</td>
-                    {(isAdmin || isManager) && (
-                      <>
-                      <td className="p-4 font-semibold text-slate-900">
-                        <div className="flex flex-col">
-                          <span>R$ {((client.monthlyFee || 0) + (client.extraAmount || 0)).toFixed(2)}</span>
-                          {client.extraAmount && client.extraAmount > 0 && (
-                            <span className="text-[10px] text-pink-700 font-bold bg-pink-50 border border-pink-200 px-1.5 py-0.5 rounded-full inline-block w-max mt-1">
-                              +R$ {client.extraAmount.toFixed(2)} Extra
-                            </span>
+                  <tr key={client.id} className="hover:bg-[#FAF8FF] transition-colors">
+                    <td className="py-3.5 px-5">
+                      <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-lg bg-[#F3E8FF] text-[#6B21A8] flex items-center justify-center font-bold text-sm shrink-0">
+                          {client.name?.charAt(0).toUpperCase() || 'C'}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-bold text-[#1E1B2E] text-sm truncate max-w-[240px]">{client.name}</div>
+                          {client.cpf_cnpj && (
+                            <div className="text-[11px] text-[#6B6782] tabular-nums">{client.cpf_cnpj}</div>
                           )}
                         </div>
-                      </td>
-                      <td className="p-4 text-slate-700 font-medium">
-                        {client.dueDate ? new Date(client.dueDate + 'T12:00:00').toLocaleDateString('pt-BR') : 'N/A'}
-                      </td>
+                      </div>
+                    </td>
+                    <td className="py-3.5 px-4 text-[#4B4463] font-medium text-sm tabular-nums whitespace-nowrap">{client.phone}</td>
+                    {(isAdmin || isManager) && (
+                      <>
+                        <td className="py-3.5 px-4 font-bold text-[#1E1B2E] text-sm tabular-nums whitespace-nowrap">
+                          <div className="flex flex-col">
+                            <span>R$ {((client.monthlyFee || 0) + (client.extraAmount || 0)).toFixed(2)}</span>
+                            {client.extraAmount && client.extraAmount > 0 && (
+                              <span className="text-[10px] text-[#6B21A8] font-bold bg-[#F3E8FF] border border-[#E2D4F8] px-2 py-0.5 rounded-full inline-block w-max mt-1">
+                                +R$ {client.extraAmount.toFixed(2)} Extra
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-[#4B4463] font-medium text-sm tabular-nums whitespace-nowrap">
+                          {client.dueDate ? new Date(client.dueDate + 'T12:00:00').toLocaleDateString('pt-BR') : 'N/A'}
+                        </td>
                       </>
                     )}
-                    <td className="p-4 flex justify-end space-x-2">
-                      {isAdmin && paidClients[client.id] && (
-                        <button
-                          onClick={() => handleUndoClick(client)}
-                          className="p-2 text-orange-600 hover:bg-orange-50 rounded-md transition-colors"
-                          title="Desfazer Último Pagamento"
-                        >
-                          <RotateCcw size={18} />
-                        </button>
+                    <td className="py-3.5 px-4 whitespace-nowrap">
+                      {client.active ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                          Ativo
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                          <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
+                          Inativo
+                        </span>
                       )}
-                      
-                      <button
-                        onClick={() => {
-                          startCall({
-                            clientId: client.id,
-                            clientPhone: client.phone,
-                            clientName: client.name,
-                            avatarUrl: client.photo_url || client.avatar_url,
-                          });
-                        }}
-                        className="p-2 text-emerald-600 hover:bg-emerald-50 rounded-md transition-colors"
-                        title="Ligar para o cliente"
-                      >
-                        <Phone size={18} />
-                      </button>
+                    </td>
+                    <td className="py-3.5 px-5">
+                      <div className="flex justify-end items-center gap-1">
+                        {isAdmin && paidClients[client.id] && (
+                          <button
+                            onClick={() => handleUndoClick(client)}
+                            className="p-2 text-amber-600 hover:bg-amber-50 rounded-lg transition-colors cursor-pointer"
+                            title="Desfazer Último Pagamento"
+                          >
+                            <RotateCcw size={17} />
+                          </button>
+                        )}
 
-                      {client.phone && (
                         <button
                           onClick={() => {
-                            import('../lib/whatsapp').then(({ openWhatsApp }) => {
-                              openWhatsApp(`55${client.phone.replace(/\D/g, '')}`);
+                            startCall({
+                              clientId: client.id,
+                              clientPhone: client.phone,
+                              clientName: client.name,
+                              avatarUrl: client.photo_url || client.avatar_url,
                             });
                           }}
-                          className="p-2 text-[#25D366] hover:bg-green-50 rounded-md transition-colors"
-                          title="Enviar WhatsApp"
+                          className="p-2 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
+                          title="Ligar para o cliente"
                         >
-                          <MessageCircle size={18} />
+                          <Phone size={17} />
                         </button>
-                      )}
-                      <Link
-                        to={`/clients/${client.id}/supplies`}
-                        className="p-2 text-purple-600 hover:bg-purple-50 rounded-md transition-colors"
-                        title="Insumos"
-                      >
-                        <Package size={18} />
-                      </Link>
-                      {(isAdmin || isManager) && client.active && (
-                        <>
+
+                        {client.phone && (
                           <button
-                            onClick={() => handlePaymentClick(client)}
-                            className="p-2 text-green-600 hover:bg-green-50 rounded-md transition-colors"
-                            title="Registrar Pagamento"
+                            onClick={() => {
+                              import('../lib/whatsapp').then(({ openWhatsApp }) => {
+                                openWhatsApp(`55${client.phone.replace(/\D/g, '')}`);
+                              });
+                            }}
+                            className="p-2 text-[#16A34A] hover:bg-green-50 rounded-lg transition-colors cursor-pointer"
+                            title="Enviar WhatsApp"
                           >
-                            <DollarSign size={18} />
+                            <MessageCircle size={17} />
                           </button>
-                          <button
-                            onClick={() => handleExtraClick(client)}
-                            className="p-2 text-pink-600 hover:bg-pink-50 rounded-md transition-colors"
-                            title="Extra"
-                          >
-                            <PlusCircle size={18} />
-                          </button>
-                          <Link
-                            to={`/clients/${client.id}`}
-                            className="p-2 text-blue-600 hover:bg-blue-50 rounded-md transition-colors"
-                            title="Editar"
-                          >
-                            <Edit size={18} />
-                          </Link>
-                        </>
-                      )}
-                      {isAdmin && (
+                        )}
+                        <Link
+                          to={`/clients/${client.id}/supplies`}
+                          className="p-2 text-[#6B21A8] hover:bg-[#F3E8FF] rounded-lg transition-colors"
+                          title="Insumos"
+                        >
+                          <Package size={17} />
+                        </Link>
+                        {(isAdmin || isManager) && client.active && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleSendLatestInvoice(client)}
+                              disabled={sendingNfseClientId === client.id}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 ${
+                                latestInvoiceByClient[client.id]
+                                  ? 'bg-[#4C1D95] hover:bg-[#3B1578] text-white shadow-xs'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-purple-50 dark:hover:bg-purple-950/40 hover:text-[#4C1D95] dark:hover:text-purple-300'
+                              }`}
+                              title={
+                                latestInvoiceByClient[client.id]
+                                  ? `Enviar última NFS-e nº ${latestInvoiceByClient[client.id].numeroNfse} (${latestInvoiceByClient[client.id].competencia}) via WhatsApp`
+                                  : 'Nenhuma NFS-e salva ainda para este cliente'
+                              }
+                            >
+                              {sendingNfseClientId === client.id ? (
+                                <Loader2 size={14} className="animate-spin shrink-0" />
+                              ) : (
+                                <FileText size={14} className="shrink-0" />
+                              )}
+                              <span>Enviar Nota</span>
+                            </button>
+                            <button
+                              onClick={() => handlePaymentClick(client)}
+                              className="p-2 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
+                              title="Registrar Pagamento"
+                            >
+                              <DollarSign size={17} />
+                            </button>
+                            <button
+                              onClick={() => handleExtraClick(client)}
+                              className="p-2 text-fuchsia-600 hover:bg-fuchsia-50 rounded-lg transition-colors cursor-pointer"
+                              title="Extra"
+                            >
+                              <PlusCircle size={17} />
+                            </button>
+                            <Link
+                              to={`/clients/${client.id}`}
+                              className="p-2 text-[#5B21B6] hover:bg-[#F3E8FF] rounded-lg transition-colors"
+                              title="Editar"
+                            >
+                              <Edit size={17} />
+                            </Link>
+                          </>
+                        )}
+                        {isAdmin && (
                           client.active ? (
                             <button
                               onClick={() => handleDeleteClick(client)}
-                              className="p-2 text-red-600 hover:bg-red-50 rounded-md transition-colors"
+                              className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
                               title="Inativar"
                             >
-                              <Trash2 size={18} />
+                              <Trash2 size={17} />
                             </button>
                           ) : (
-                            <div className="flex flex-col space-y-2">
+                            <div className="flex items-center gap-1.5">
                               <button
                                 onClick={() => reactivateClient(client.id)}
-                                className="p-2 text-emerald-600 hover:bg-emerald-50 rounded-md transition-colors font-semibold text-sm"
+                                className="px-2.5 py-1 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors font-semibold text-xs cursor-pointer"
                                 title="Reativar"
                               >
                                 Reativar
                               </button>
                               <button
                                 onClick={() => handleHardDeleteClick(client)}
-                                className="p-2 text-red-600 hover:bg-red-50 rounded-md transition-colors font-semibold text-sm whitespace-nowrap"
+                                className="px-2.5 py-1 text-red-600 bg-red-50 hover:bg-red-100 rounded-lg transition-colors font-semibold text-xs whitespace-nowrap cursor-pointer"
                                 title="Excluir Definitivamente"
                               >
                                 Apagar Teste
                               </button>
                             </div>
                           )
-                      )}
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -860,27 +1042,27 @@ export default function Clients() {
             </tbody>
           </table>
         </div>
-        
+
+        {/* Pagination */}
         {totalPages > 1 && (
-          <div className="flex justify-between items-center p-4 border-t border-gray-100 bg-white">
-            <span className="text-sm text-gray-500">
+          <div className="flex flex-col sm:flex-row justify-between items-center gap-3 p-4 sm:px-6 border-t border-[#EFEBF7] bg-white">
+            <span className="text-xs sm:text-sm text-[#6B6782] tabular-nums">
               Mostrando de {(currentPage - 1) * itemsPerPage + 1} a {Math.min(currentPage * itemsPerPage, filteredClients.length)} de {filteredClients.length} clientes
             </span>
-            <div className="flex space-x-1">
+            <div className="flex items-center gap-1.5">
               <button
                 onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
                 disabled={currentPage === 1}
-                className={`px-3 py-1 rounded-md text-sm font-medium ${
+                className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors ${
                   currentPage === 1 
-                    ? 'bg-gray-100 text-gray-400 cursor-not-allowed' 
-                    : 'bg-white text-gray-700 border border-gray-300 hover:bg-gray-50'
+                    ? 'bg-[#F5F4F9] text-[#A8A2BC] cursor-not-allowed' 
+                    : 'bg-white text-[#5B21B6] border border-[#D8D0E8] hover:bg-[#F5F0FF] cursor-pointer'
                 }`}
               >
                 Anterior
               </button>
-              
+
               {Array.from({ length: Math.min(5, totalPages) }, (_, i) => {
-                // Logic to show pages around current page
                 let pageNum = i + 1;
                 if (totalPages > 5) {
                   if (currentPage > 3) {
@@ -890,15 +1072,15 @@ export default function Clients() {
                     pageNum = totalPages - 4 + i;
                   }
                 }
-                
+
                 return (
                   <button
                     key={pageNum}
                     onClick={() => setCurrentPage(pageNum)}
-                    className={`px-3 py-1 rounded-md text-sm font-medium ${
+                    className={`w-8 h-8 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer tabular-nums ${
                       currentPage === pageNum
-                        ? 'bg-primary text-white border border-primary'
-                        : 'bg-white text-gray-700 border border-gray-300 hover:bg-gray-50'
+                        ? 'bg-[#6B21A8] text-white shadow-xs'
+                        : 'bg-white text-[#4B4463] border border-[#DCD6E8] hover:bg-[#F5F0FF]'
                     }`}
                   >
                     {pageNum}
@@ -909,10 +1091,10 @@ export default function Clients() {
               <button
                 onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))}
                 disabled={currentPage === totalPages}
-                className={`px-3 py-1 rounded-md text-sm font-medium ${
+                className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors ${
                   currentPage === totalPages 
-                    ? 'bg-gray-100 text-gray-400 cursor-not-allowed' 
-                    : 'bg-white text-gray-700 border border-gray-300 hover:bg-gray-50'
+                    ? 'bg-[#F5F4F9] text-[#A8A2BC] cursor-not-allowed' 
+                    : 'bg-white text-[#5B21B6] border border-[#D8D0E8] hover:bg-[#F5F0FF] cursor-pointer'
                 }`}
               >
                 Próxima
@@ -920,35 +1102,35 @@ export default function Clients() {
             </div>
           </div>
         )}
-        
+
         {!searchTerm && hasMore && (
-           <div className="flex justify-center p-4 bg-gray-50 rounded-b-xl border-t border-gray-100">
-             <button
-               onClick={() => setLoadLimit(prev => prev + 50)}
-               className="px-6 py-2 bg-white border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors font-medium text-sm shadow-sm"
-             >
-               Carregar Mais Clientes do Banco de Dados
-             </button>
-           </div>
+          <div className="flex justify-center p-4 bg-[#FAF9FC] border-t border-[#EFEBF7]">
+            <button
+              onClick={() => setLoadLimit(prev => prev + 50)}
+              className="px-5 py-2 bg-white border border-[#D8D0E8] text-[#5B21B6] rounded-lg hover:bg-[#F5F0FF] transition-colors font-semibold text-sm shadow-xs cursor-pointer"
+            >
+              Carregar Mais Clientes do Banco de Dados
+            </button>
+          </div>
         )}
       </div>
 
       {/* Delete Modal */}
       {deleteModalOpen && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl p-6 max-w-sm w-full">
-            <h3 className="text-lg font-bold text-gray-900 mb-2">Inativar Cliente</h3>
-            <p className="text-gray-600 mb-6">Deseja inativar {clientToDelete?.name}? Ele não aparecerá mais nas cobranças do dashboard.</p>
+        <div className="fixed inset-0 bg-[#1B0638]/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-[#E6E2F0] p-6 max-w-sm w-full shadow-2xl">
+            <h3 className="text-lg font-bold text-[#1E1B2E] mb-2">Inativar Cliente</h3>
+            <p className="text-[#6B6782] text-sm mb-6">Deseja inativar {clientToDelete?.name}? Ele não aparecerá mais nas cobranças do dashboard.</p>
             <div className="flex justify-end space-x-3">
               <button
                 onClick={() => setDeleteModalOpen(false)}
-                className="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
+                className="px-4 py-2 text-[#5B21B6] bg-white border border-[#D8D0E8] hover:bg-[#F5F0FF] rounded-lg font-semibold text-sm transition-colors cursor-pointer"
               >
                 Não
               </button>
               <button
                 onClick={confirmDelete}
-                className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors"
+                className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 font-semibold text-sm transition-colors cursor-pointer"
               >
                 Sim, inativar
               </button>
@@ -959,22 +1141,22 @@ export default function Clients() {
 
       {/* Hard Delete Modal */}
       {hardDeleteModalOpen && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl p-6 max-w-sm w-full">
-            <h3 className="text-lg font-bold text-gray-900 mb-2">Excluir Definitivamente</h3>
-            <p className="text-gray-600 mb-6 font-semibold text-red-600">
+        <div className="fixed inset-0 bg-[#1B0638]/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-[#E6E2F0] p-6 max-w-sm w-full shadow-2xl">
+            <h3 className="text-lg font-bold text-[#1E1B2E] mb-2">Excluir Definitivamente</h3>
+            <p className="text-sm mb-6 font-semibold text-red-600">
               Atenção: Isso excluirá PERMANENTEMENTE o cliente {clientToHardDelete?.name}, bem como todas as suas visitas, pagamentos e históricos (ideal para testes). Esta ação não tem volta. Tem certeza?
             </p>
             <div className="flex justify-end space-x-3">
               <button
                 onClick={() => { setHardDeleteModalOpen(false); setClientToHardDelete(null); }}
-                className="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
+                className="px-4 py-2 text-[#5B21B6] bg-white border border-[#D8D0E8] hover:bg-[#F5F0FF] rounded-lg font-semibold text-sm transition-colors cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 onClick={executeHardDelete}
-                className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors"
+                className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 font-semibold text-sm transition-colors cursor-pointer"
               >
                 Sim, Excluir Tudo
               </button>
@@ -1179,6 +1361,15 @@ export default function Clients() {
           </div>
         </div>
       )}
+
+      <NfseEmitPromptModal
+        target={nfsePromptTarget}
+        onClose={() => setNfsePromptTarget(null)}
+        onIssued={(inv) => {
+          setLatestInvoiceByClient((prev) => ({ ...prev, [inv.clientId]: inv }));
+          refreshLatestInvoices();
+        }}
+      />
     </div>
   );
 }

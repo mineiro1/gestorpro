@@ -11,6 +11,8 @@ import { createClient } from '@supabase/supabase-js';
 dotenv.config();
 
 import { getBrazilianPhoneVariations } from './src/lib/phoneUtils';
+import { registerNfseRoutes } from './server/nfseService';
+import { registerPartnerRoutes } from './server/partnersService';
 
 const supabaseUrl = process.env.VITE_SUPABASE_URL || 'https://fgmmvrvudozzwqzsztwo.supabase.co';
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZnbW12cnZ1ZG96endxenN6dHdvIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3OTA1MjMzMSwiZXhwIjoyMDk0NjI4MzMxfQ.iB9iF3aoumsNtywpLZL_QjrBzR8QPWw7GGWQ6-Yx-Ik';
@@ -2949,6 +2951,31 @@ setInterval(() => {
 
   app.get("/api/calls/history", async (req, res) => {
     try {
+      const dedicatedLogs: any[] = [];
+      try {
+        const { data: callRows, error: callErr } = await supabaseAdmin
+          .from('call_logs')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(100);
+        if (!callErr && Array.isArray(callRows)) {
+          for (const r of callRows) {
+            dedicatedLogs.push({
+              id: r.id,
+              call_id: r.call_id || r.id,
+              client_id: r.client_id || null,
+              client_name: r.client_name || "Cliente RS Piscinas",
+              caller_name: r.caller_name || "Colaborador",
+              duration: Number(r.duration || 0),
+              status: r.status || "completed",
+              has_recording: Boolean(r.has_recording || r.recording_url),
+              recording_url: r.recording_url || "",
+              created_at: r.created_at
+            });
+          }
+        }
+      } catch {}
+
       const { data: rows } = await supabaseAdmin
         .from('settings')
         .select('id, monthlyprice, updated_at')
@@ -2995,8 +3022,8 @@ setInterval(() => {
         }
       }
 
-      // Merge with in-memory logs (dedup by id)
-      const merged = [...inMemoryCallLogs, ...dbLogs];
+      // Merge dedicated call_logs + in-memory + legacy settings logs (dedup by id)
+      const merged = [...dedicatedLogs, ...inMemoryCallLogs, ...dbLogs];
       const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
       unique.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
@@ -3032,13 +3059,32 @@ setInterval(() => {
 
       inMemoryCallLogs.unshift(newEntry);
 
+      let savedDedicated = false;
       try {
-        await supabaseAdmin.from('settings').insert({
+        const { error: callInsErr } = await supabaseAdmin.from('call_logs').insert({
           id: logId,
-          monthlyprice: Number(duration || 0),
-          updated_at: new Date().toISOString()
+          call_id: metaObj.call_id,
+          client_id: metaObj.client_id,
+          client_name: metaObj.client_name,
+          caller_name: metaObj.caller_name,
+          duration: metaObj.duration,
+          status: metaObj.status,
+          has_recording: Boolean(metaObj.recording_url),
+          recording_url: metaObj.recording_url || null,
+          created_at: newEntry.created_at
         });
+        if (!callInsErr) savedDedicated = true;
       } catch (e) {}
+
+      if (!savedDedicated) {
+        try {
+          await supabaseAdmin.from('settings').insert({
+            id: logId,
+            monthlyprice: Number(duration || 0),
+            updated_at: newEntry.created_at
+          });
+        } catch (e) {}
+      }
 
       return res.json({ success: true, log: newEntry });
     } catch (e: any) {
@@ -3051,7 +3097,12 @@ setInterval(() => {
       const { id } = req.params;
       const idx = inMemoryCallLogs.findIndex(l => l.id === id);
       if (idx !== -1) inMemoryCallLogs.splice(idx, 1);
-      await supabaseAdmin.from('settings').delete().eq('id', id);
+      try {
+        await supabaseAdmin.from('call_logs').delete().eq('id', id);
+      } catch {}
+      try {
+        await supabaseAdmin.from('settings').delete().eq('id', id);
+      } catch {}
       return res.json({ success: true });
     } catch (e: any) {
       return res.status(500).json({ error: e.message });
@@ -4882,6 +4933,23 @@ await getMessaging().send({
 
       devices = devices.slice(0, 10);
 
+      // 2a. Grava também na tabela dedicada public.device_tokens (se já criada)
+      try {
+        const cleanDevIdEarly = deviceId || `dev_${token.slice(0, 16)}`;
+        await supabaseAdmin.from('device_tokens').upsert(
+          {
+            id: `${userId}__${cleanDevIdEarly}`,
+            user_id: userId,
+            device_id: cleanDevIdEarly,
+            token,
+            platform: platform || 'android',
+            device_name: deviceName || 'Celular Android',
+            last_seen: new Date().toISOString(),
+          },
+          { onConflict: 'id' }
+        );
+      } catch {}
+
       // Atualiza EXCLUSIVAMENTE o usuário proprietário do aparelho (sem misturar com admin)
       await supabaseAdmin.from('users').update({
         whatsapp_settings: {
@@ -5152,46 +5220,142 @@ await getMessaging().send({
     }
   });
 
-  // In-memory cache de telemetria da frota para sincronização contínua (mesmo em segundo plano)
+  // In-memory cache de telemetria + histórico diário de rastro GPS da frota
   const serverFleetTelemetry = new Map<string, any>();
+  const serverFleetTrails = new Map<string, Array<{ lat: number; lng: number; at: string; speedKmH?: number }>>();
+
+  const appendTrailPoint = (
+    userId: string,
+    lat: number,
+    lng: number,
+    at: string,
+    speedKmH = 0
+  ) => {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+      return;
+    }
+    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const existing = (serverFleetTrails.get(userId) || []).filter(
+      (pt) => typeof pt.at === 'string' && pt.at.startsWith(todayPrefix)
+    );
+    const prev = existing[existing.length - 1];
+    if (prev) {
+      const dLat = (lat - prev.lat) * 111320;
+      const dLng = (lng - prev.lng) * 111320 * Math.cos((lat * Math.PI) / 180);
+      const distMeters = Math.hypot(dLat, dLng);
+      if (distMeters < 10) {
+        serverFleetTrails.set(userId, existing);
+        return;
+      }
+    }
+    existing.push({ lat, lng, at, speedKmH });
+    serverFleetTrails.set(userId, existing.slice(-150));
+  };
 
   app.post("/api/fleet/telemetry", async (req, res) => {
     try {
-      const { userId, adminId, name, email, role, lat, lng, speedKmH, heading, accuracy, status, currentClientName } = req.body || {};
-      if (!userId || lat === undefined || lng === undefined) {
-        return res.status(400).json({ error: "Missing userId or coordinates" });
+      const {
+        userId,
+        adminId,
+        name,
+        email,
+        role,
+        lat,
+        lng,
+        speedKmH,
+        heading,
+        accuracy,
+        status,
+        currentClientName,
+        trackingMode,
+        motionState,
+        simulated,
+        batteryLevel,
+        isCharging,
+        trailBatch,
+      } = req.body || {};
+
+      const parsedLat = Number(lat);
+      const parsedLng = Number(lng);
+      if (
+        !userId ||
+        !Number.isFinite(parsedLat) ||
+        !Number.isFinite(parsedLng) ||
+        Math.abs(parsedLat) > 90 ||
+        Math.abs(parsedLng) > 180
+      ) {
+        return res.status(400).json({ error: "Missing or invalid userId or coordinates" });
       }
+
+      const normalizedStatus =
+        status === 'em_atendimento'
+          ? 'em_atendimento'
+          : status === 'estacionado'
+          ? 'estacionado'
+          : 'deslocamento';
 
       const nowIso = new Date().toISOString();
       const telemetryObj = {
-        userId,
-        adminId: adminId || null,
-        name: name || 'Técnico',
-        email: email || '',
-        role: role || 'employee',
-        lat: Number(lat),
-        lng: Number(lng),
-        speedKmH: Number(speedKmH || 0),
-        heading: heading !== null && heading !== undefined ? Number(heading) : null,
-        accuracy: Number(accuracy || 0),
-        status: status || 'deslocamento',
-        currentClientName: currentClientName || null,
-        updatedAt: nowIso
+        userId: String(userId),
+        adminId: adminId ? String(adminId) : null,
+        name: String(name || 'Técnico').slice(0, 120),
+        email: String(email || '').slice(0, 160),
+        role: String(role || 'employee').slice(0, 40),
+        lat: parsedLat,
+        lng: parsedLng,
+        speedKmH: Number.isFinite(Number(speedKmH)) ? Math.max(0, Math.round(Number(speedKmH))) : 0,
+        heading: heading !== null && heading !== undefined && Number.isFinite(Number(heading)) ? Number(heading) : null,
+        accuracy: Number.isFinite(Number(accuracy)) ? Math.max(0, Math.round(Number(accuracy))) : 0,
+        status: normalizedStatus,
+        currentClientName: currentClientName ? String(currentClientName).slice(0, 160) : null,
+        trackingMode: trackingMode ? String(trackingMode).slice(0, 40) : 'web_lightweight',
+        motionState: motionState === 'stationary' ? 'stationary' : 'moving',
+        simulated: Boolean(simulated),
+        batteryLevel:
+          batteryLevel !== null && batteryLevel !== undefined && Number.isFinite(Number(batteryLevel))
+            ? Math.min(100, Math.max(0, Math.round(Number(batteryLevel))))
+            : null,
+        isCharging: typeof isCharging === 'boolean' ? isCharging : null,
+        updatedAt: nowIso,
       };
 
-      serverFleetTelemetry.set(userId, telemetryObj);
+      serverFleetTelemetry.set(telemetryObj.userId, telemetryObj);
 
-      // Atualiza de forma assíncrona no Supabase
+      if (Array.isArray(trailBatch)) {
+        for (const item of trailBatch.slice(-60)) {
+          appendTrailPoint(
+            telemetryObj.userId,
+            Number(item?.lat),
+            Number(item?.lng),
+            typeof item?.at === 'string' ? item.at : nowIso,
+            Number(item?.speedKmH || 0)
+          );
+        }
+      }
+      appendTrailPoint(telemetryObj.userId, parsedLat, parsedLng, nowIso, telemetryObj.speedKmH);
+
+      // Atualiza de forma assíncrona no Supabase para sobreviver a reinícios do servidor
       (async () => {
         try {
-          await supabaseAdmin.from('users').update({
-            last_location: {
-              lat: Number(lat),
-              lng: Number(lng),
-              accuracy: Number(accuracy || 0)
-            },
-            location_updated_at: nowIso
-          }).eq('id', userId);
+          await supabaseAdmin
+            .from('users')
+            .update({
+              last_location: {
+                lat: parsedLat,
+                lng: parsedLng,
+                accuracy: telemetryObj.accuracy,
+                speedKmH: telemetryObj.speedKmH,
+                heading: telemetryObj.heading,
+                status: telemetryObj.status,
+                currentClientName: telemetryObj.currentClientName,
+                trackingMode: telemetryObj.trackingMode,
+                motionState: telemetryObj.motionState,
+                simulated: telemetryObj.simulated,
+                batteryLevel: telemetryObj.batteryLevel,
+              },
+              location_updated_at: nowIso,
+            })
+            .eq('id', telemetryObj.userId);
         } catch (err: any) {
           console.warn('[FleetServer] Erro ao persistir telemetria:', err?.message || err);
         }
@@ -5205,17 +5369,22 @@ await getMessaging().send({
 
   app.get("/api/fleet/telemetry", async (req, res) => {
     try {
-      const adminId = String(req.query?.adminId || '');
+      const adminId = String(req.query?.adminId || '').trim();
       const telemetryMap: Record<string, any> = {};
+      const trailsMap: Record<string, Array<{ lat: number; lng: number; at: string; speedKmH?: number }>> = {};
 
       // 1. Dados em memória do servidor (tempo real contínuo)
       for (const [uId, tel] of serverFleetTelemetry.entries()) {
         if (!adminId || tel.adminId === adminId || tel.userId === adminId) {
           telemetryMap[uId] = tel;
+          const trail = serverFleetTrails.get(uId);
+          if (trail && trail.length > 0) {
+            trailsMap[uId] = trail;
+          }
         }
       }
 
-      // 2. Complementa com dados históricos do banco se necessário
+      // 2. Complementa com dados persistidos do banco para técnicos cuja última posição está no Supabase
       if (adminId) {
         const { data: dbUsers } = await supabaseAdmin
           .from('users')
@@ -5227,14 +5396,16 @@ await getMessaging().send({
             if (!telemetryMap[u.id] && u.last_location) {
               let lat: number | null = null;
               let lng: number | null = null;
+              let locObj: any = null;
               if (typeof u.last_location === 'object' && u.last_location !== null) {
+                locObj = u.last_location;
                 lat = parseFloat(u.last_location.lat);
                 lng = parseFloat(u.last_location.lng);
               } else if (typeof u.last_location === 'string') {
                 try {
-                  const parsed = JSON.parse(u.last_location);
-                  lat = parseFloat(parsed.lat);
-                  lng = parseFloat(parsed.lng);
+                  locObj = JSON.parse(u.last_location);
+                  lat = parseFloat(locObj.lat);
+                  lng = parseFloat(locObj.lng);
                 } catch {
                   const parts = u.last_location.split(',');
                   if (parts.length >= 2) {
@@ -5244,7 +5415,7 @@ await getMessaging().send({
                 }
               }
 
-              if (lat !== null && lng !== null && !isNaN(lat) && !isNaN(lng)) {
+              if (lat !== null && lng !== null && !Number.isNaN(lat) && !Number.isNaN(lng)) {
                 telemetryMap[u.id] = {
                   userId: u.id,
                   adminId,
@@ -5253,13 +5424,24 @@ await getMessaging().send({
                   role: u.role || 'employee',
                   lat,
                   lng,
-                  speedKmH: 0,
-                  heading: null,
-                  accuracy: 0,
-                  status: 'deslocamento',
-                  currentClientName: null,
+                  speedKmH: Number(locObj?.speedKmH || 0),
+                  heading: locObj?.heading ?? null,
+                  accuracy: Number(locObj?.accuracy || 0),
+                  status:
+                    locObj?.status === 'em_atendimento'
+                      ? 'em_atendimento'
+                      : locObj?.status === 'estacionado'
+                      ? 'estacionado'
+                      : 'deslocamento',
+                  currentClientName: locObj?.currentClientName || null,
+                  trackingMode: locObj?.trackingMode || 'web_lightweight',
+                  motionState: locObj?.motionState || 'stationary',
+                  simulated: Boolean(locObj?.simulated),
+                  batteryLevel: locObj?.batteryLevel ?? null,
                   updatedAt: u.location_updated_at || '',
-                  isLive: u.location_updated_at ? (Date.now() - new Date(u.location_updated_at).getTime() < 180000) : false
+                  isLive: u.location_updated_at
+                    ? Date.now() - new Date(u.location_updated_at).getTime() < 300000
+                    : false,
                 };
               }
             }
@@ -5267,7 +5449,7 @@ await getMessaging().send({
         }
       }
 
-      return res.json({ success: true, telemetry: telemetryMap });
+      return res.json({ success: true, telemetry: telemetryMap, trails: trailsMap });
     } catch (err: any) {
       return res.status(500).json({ error: err.message });
     }
@@ -5643,6 +5825,12 @@ await getMessaging().send({
   sanitizeDeviceRegistries();
   schedule7AMBillingReminders();
   setInterval(runOnlineDatabaseWatcher, 5000);
+
+  // Rotas de Emissão de NFS-e Nacional (API Direta SEFIN Nacional + Cofre Certificado A1)
+  registerNfseRoutes(app, supabaseAdmin);
+
+  // Rotas dedicadas de Lojas Parceiras e Técnicos Parceiros (tabelas partner_stores / partner_technicians)
+  registerPartnerRoutes(app, supabaseAdmin);
 
   // Vite middleware for development (must be mounted AFTER all API routes)
   if (process.env.NODE_ENV !== "production") {

@@ -5,6 +5,21 @@ import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 
+// Google Maps Platform quota & auth failure guard (Case A: Demo Key)
+if (typeof window !== 'undefined') {
+  (window as any).gm_authFailure = () => {
+    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+  };
+  const origConsoleError = console.error;
+  console.error = (...args: unknown[]) => {
+    origConsoleError.apply(console, args);
+    const msg = args.map((a) => String(a)).join(' ');
+    if (msg.includes('OverQuotaMapError') || msg.includes('QuotaExceededError')) {
+      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+    }
+  };
+}
+
 // Global safety shield: Intercepts accidental HTML responses (e.g. Capacitor SPA fallbacks) to prevent SyntaxError in .json()
 if (typeof Response !== 'undefined' && Response.prototype && Response.prototype.json) {
   const origJson = Response.prototype.json;

@@ -308,139 +308,153 @@ export default function ExpensesPage() {
         className="hidden" 
       />
 
-      {/* Header com Alto Contraste */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-5">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-rose-600 mb-1">
-            <Receipt size={16} />
-            Gestão Financeira Empresarial
+      {/* Header */}
+      <div className="bg-white rounded-2xl border border-[#E6E2F0] shadow-[0_1px_3px_rgba(46,11,92,0.05)] overflow-hidden">
+        <div className="h-1.5 bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED]" />
+        <div className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-[#6B21A8] text-white flex items-center justify-center shadow-xs shrink-0">
+              <Receipt size={22} />
+            </div>
+            <div>
+              <h1 className="text-xl sm:text-2xl font-bold text-[#1E1B2E] tracking-tight">
+                Despesas da Empresa
+              </h1>
+              <p className="text-sm text-[#6B6782] mt-0.5">
+                Cadastre os gastos da empresa, anexe comprovantes por foto e acompanhe os custos.
+              </p>
+            </div>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight flex items-center gap-3">
-            Despesas da Empresa
-          </h1>
-          <p className="text-sm text-slate-600 mt-1">
-            Cadastre os gastos da empresa, anexe comprovantes por foto e acompanhe os custos com persistência permanente.
-          </p>
-        </div>
 
-        <div className="flex items-center gap-2.5">
-          <button
-            onClick={loadExpenses}
-            disabled={loading}
-            className="p-2.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-xl transition-colors shadow-sm cursor-pointer"
-            title="Atualizar lançamentos"
-          >
-            <RefreshCw size={18} className={loading ? "animate-spin text-rose-600" : ""} />
-          </button>
+          <div className="flex items-center gap-2.5">
+            <button
+              onClick={loadExpenses}
+              disabled={loading}
+              className="p-2.5 bg-white border border-[#D8D0E8] hover:bg-[#F5F0FF] text-[#5B21B6] rounded-lg transition-colors cursor-pointer"
+              title="Atualizar lançamentos"
+            >
+              <RefreshCw size={18} className={loading ? "animate-spin text-[#6B21A8]" : ""} />
+            </button>
 
-          <button
-            onClick={() => {
-              resetForm();
-              setIsModalOpen(true);
-            }}
-            className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 text-white font-bold text-sm rounded-xl shadow-md shadow-rose-600/20 transition-all transform active:scale-95 cursor-pointer"
-          >
-            <Plus size={18} />
-            Nova Despesa
-          </button>
+            <button
+              onClick={() => {
+                resetForm();
+                setIsModalOpen(true);
+              }}
+              className="flex items-center gap-2 px-4 py-2.5 bg-[#6B21A8] hover:bg-[#581C87] text-white font-semibold text-sm rounded-lg shadow-xs transition-all cursor-pointer"
+            >
+              <Plus size={18} />
+              Nova Despesa
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Cards de Resumo com Alto Contraste */}
+      {/* Cards de Resumo */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         {/* Total do Mês */}
-        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 shadow-sm relative overflow-hidden flex flex-col justify-between">
+        <div className="rs-card rs-card-interactive p-4 sm:p-5 relative overflow-hidden flex flex-col justify-between">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-600">Total Despesas no Mês</span>
-            <span className="p-2 rounded-xl bg-rose-50 text-rose-600 border border-rose-200">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#6B6782] dark:text-[#A89EC0]">Total Despesas no Mês</span>
+            <span className="p-2 rounded-full bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400">
               <TrendingDown size={18} />
             </span>
           </div>
           <div className="space-y-1">
-            <p className="text-2xl sm:text-3xl font-black text-rose-600 tracking-tight">
+            <p className="text-2xl sm:text-3xl font-extrabold text-rose-600 dark:text-rose-400 tracking-tight tabular-nums">
               {formatCurrency(totalMonthExpenses)}
             </p>
-            <p className="text-xs text-slate-500 font-medium">
+            <p className="text-xs text-[#6B6782] dark:text-[#A89EC0] font-medium">
               Soma total das despesas de {new Date(selectedMonth + '-02').toLocaleString('pt-BR', { month: 'long', year: 'numeric' })}
             </p>
           </div>
         </div>
 
         {/* Despesas de Hoje */}
-        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 shadow-sm relative overflow-hidden flex flex-col justify-between">
+        <div className="rs-card rs-card-interactive p-4 sm:p-5 relative overflow-hidden flex flex-col justify-between">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-600">Despesas de Hoje</span>
-            <span className="p-2 rounded-xl bg-amber-50 text-amber-600 border border-amber-200">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#6B6782] dark:text-[#A89EC0]">Despesas de Hoje</span>
+            <span className="p-2 rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400">
               <Calendar size={18} />
             </span>
           </div>
           <div className="space-y-1">
-            <p className="text-2xl sm:text-3xl font-black text-amber-600 tracking-tight">
+            <p className="text-2xl sm:text-3xl font-extrabold text-amber-600 dark:text-amber-400 tracking-tight tabular-nums">
               {formatCurrency(totalTodayExpenses)}
             </p>
-            <p className="text-xs text-slate-500 font-medium">
+            <p className="text-xs text-[#6B6782] dark:text-[#A89EC0] font-medium">
               Lançamentos registrados para o dia de hoje
             </p>
           </div>
         </div>
 
         {/* Quantidade de Registros */}
-        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 shadow-sm relative overflow-hidden flex flex-col justify-between">
+        <div className="rs-card rs-card-interactive p-4 sm:p-5 relative overflow-hidden flex flex-col justify-between">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-600">Comprovantes & Lançamentos</span>
-            <span className="p-2 rounded-xl bg-sky-50 text-sky-600 border border-sky-200">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#6B6782] dark:text-[#A89EC0]">Comprovantes & Lançamentos</span>
+            <span className="p-2 rounded-full bg-[#F3E8FF] dark:bg-[#2A1D47] text-[#6B21A8] dark:text-[#D8B4FE]">
               <FileText size={18} />
             </span>
           </div>
           <div className="space-y-1">
-            <p className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
-              {filteredExpenses.length} <span className="text-sm font-semibold text-slate-500">itens</span>
+            <p className="text-2xl sm:text-3xl font-extrabold text-[#1E1B2E] dark:text-[#F4F1FA] tracking-tight tabular-nums">
+              {filteredExpenses.length} <span className="text-sm font-semibold text-[#6B6782] dark:text-[#A89EC0]">itens</span>
             </p>
-            <p className="text-xs text-slate-500 font-medium">
+            <p className="text-xs text-[#6B6782] dark:text-[#A89EC0] font-medium">
               {filteredExpenses.filter(e => e.receiptUrl).length} possuem comprovante em anexo
             </p>
           </div>
         </div>
       </div>
 
-      {/* Barra de Filtros e Busca com Fundo Branco e Texto Escuro */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm">
+      {/* Barra de Filtros e Busca (Fixa ao rolar) */}
+      <div className="sticky top-0 z-20 flex flex-col sm:flex-row items-center justify-between gap-3 bg-white/95 dark:bg-[#171126]/95 backdrop-blur-md p-3.5 rounded-2xl border border-[#E6E2F0] dark:border-[#2E2348] shadow-[0_1px_3px_rgba(46,11,92,0.05)]">
         <div className="relative w-full sm:w-80">
-          <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+          <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#948FA8] dark:text-[#83779E]" />
           <input
             type="text"
             placeholder="Buscar por descrição, valor ou categoria..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-rose-500 transition-colors"
+            className="w-full pl-9 pr-4 py-2 bg-[#FAF9FC] dark:bg-[#1E1631] border border-[#DDD6EB] dark:border-[#342754] rounded-lg text-sm text-[#1E1B2E] dark:text-[#F4F1FA] placeholder-[#948FA8] dark:placeholder-[#7A6F94] focus:outline-none focus:bg-white dark:focus:bg-[#221938] focus:border-[#6B21A8] transition-colors"
           />
         </div>
 
         <div className="flex items-center gap-2 w-full sm:w-auto">
-          <span className="text-xs font-bold text-slate-600 shrink-0">Filtrar Mês:</span>
+          <span className="text-xs font-bold text-[#6B6782] dark:text-[#A89EC0] shrink-0">Filtrar Mês:</span>
           <input
             type="month"
             value={selectedMonth}
             onChange={(e) => setSelectedMonth(e.target.value)}
-            className="px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm font-semibold text-slate-800 focus:outline-none focus:bg-white focus:border-rose-500 transition-colors"
+            className="px-3 py-2 bg-[#FAF9FC] dark:bg-[#1E1631] border border-[#DDD6EB] dark:border-[#342754] rounded-lg text-sm font-semibold text-[#1E1B2E] dark:text-[#F4F1FA] focus:outline-none focus:bg-white dark:focus:bg-[#221938] focus:border-[#6B21A8] transition-colors"
           />
         </div>
       </div>
 
-      {/* Lista / Tabela de Lançamentos com Alto Contraste */}
-      <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
+      {/* Lista / Tabela de Lançamentos */}
+      <div className="rs-card overflow-hidden">
         {loading ? (
-          <div className="p-12 flex flex-col items-center justify-center space-y-3">
-            <Loader2 size={32} className="animate-spin text-rose-600" />
-            <p className="text-sm font-medium text-slate-600">Carregando despesas da empresa...</p>
+          <div className="p-5 divide-y divide-[#EFEBF7] dark:divide-[#2E2348]" aria-busy="true">
+            {[0, 1, 2, 3, 4].map((idx) => (
+              <div key={idx} className="py-3.5 flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3 flex-1">
+                  <div className="h-9 w-9 rounded-xl rs-skeleton shrink-0" />
+                  <div className="space-y-1.5 flex-1">
+                    <div className="h-4 w-44 rounded rs-skeleton" />
+                    <div className="h-3 w-28 rounded rs-skeleton" />
+                  </div>
+                </div>
+                <div className="h-6 w-24 rounded-lg rs-skeleton shrink-0" />
+              </div>
+            ))}
           </div>
         ) : filteredExpenses.length === 0 ? (
           <div className="p-12 flex flex-col items-center justify-center text-center space-y-3">
-            <div className="w-14 h-14 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400">
+            <div className="w-14 h-14 rounded-2xl bg-[#F3E8FF] dark:bg-[#2A1D47] border border-[#E6E2F0] dark:border-[#342754] flex items-center justify-center text-[#6B21A8] dark:text-[#D8B4FE]">
               <Receipt size={28} />
             </div>
-            <h3 className="text-base font-bold text-slate-800">Nenhuma despesa encontrada</h3>
-            <p className="text-xs text-slate-500 max-w-sm">
+            <h3 className="text-base font-bold text-[#1E1B2E] dark:text-[#F4F1FA]">Nenhuma despesa encontrada</h3>
+            <p className="text-xs text-[#6B6782] dark:text-[#A89EC0] max-w-sm">
               {searchTerm 
                 ? "Nenhum lançamento corresponde aos termos da pesquisa." 
                 : "Não há despesas cadastradas para o mês selecionado. Clique em 'Nova Despesa' para adicionar um gasto."}
@@ -448,8 +462,8 @@ export default function ExpensesPage() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm text-slate-700">
-              <thead className="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-600 font-bold border-b border-slate-200">
+            <table className="w-full text-left text-sm text-[#1E1B2E] dark:text-[#F4F1FA]">
+              <thead className="bg-[#FAF9FC] text-[11px] uppercase tracking-wider text-[#6B6782] font-bold border-b border-[#EFEBF7]">
                 <tr>
                   <th className="py-3 px-4">Data</th>
                   <th className="py-3 px-4">O que foi a despesa</th>
@@ -459,21 +473,21 @@ export default function ExpensesPage() {
                   <th className="py-3 px-4 text-center w-24">Ação</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-[#EFEBF7]">
                 {filteredExpenses.map((expense) => {
                   const displayDate = expense.date 
                     ? new Date(expense.date + 'T12:00:00').toLocaleDateString('pt-BR') 
                     : new Date(expense.created_at).toLocaleDateString('pt-BR');
 
                   return (
-                    <tr key={expense.id} className="hover:bg-slate-50 transition-colors group">
+                    <tr key={expense.id} className="hover:bg-[#FAF8FF] transition-colors group">
                       {/* Data */}
-                      <td className="py-3.5 px-4 whitespace-nowrap text-xs text-slate-600 font-medium">
+                      <td className="py-3.5 px-4 whitespace-nowrap text-xs text-[#6B6782] font-medium tabular-nums">
                         {displayDate}
                       </td>
 
                       {/* Descrição */}
-                      <td className="py-3.5 px-4 font-bold text-slate-900 max-w-xs md:max-w-md">
+                      <td className="py-3.5 px-4 font-bold text-[#1E1B2E] max-w-xs md:max-w-md">
                         <span className="block truncate" title={expense.description}>
                           {expense.description}
                         </span>
@@ -481,7 +495,7 @@ export default function ExpensesPage() {
 
                       {/* Categoria */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#F3E8FF] text-[#6B21A8]">
                           {expense.category || 'Geral'}
                         </span>
                       </td>
@@ -492,7 +506,7 @@ export default function ExpensesPage() {
                           <button
                             type="button"
                             onClick={() => setPreviewImageUrl(expense.receiptUrl || null)}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#F3E8FF] hover:bg-[#E9D5FF] text-[#6B21A8] rounded-lg text-xs font-semibold transition-colors cursor-pointer"
                             title="Visualizar comprovante"
                           >
                             <Eye size={13} />
@@ -589,29 +603,29 @@ export default function ExpensesPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5 flex items-center gap-1.5">
-                    <Calendar size={14} className="text-sky-600" />
+                  <label className="block text-xs font-bold uppercase tracking-wider text-[#6B6782] mb-1.5 flex items-center gap-1.5">
+                    <Calendar size={14} className="text-[#6B21A8]" />
                     Data da Despesa
                   </label>
                   <input
                     type="date"
                     value={date}
                     onChange={(e) => setDate(e.target.value)}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium text-slate-800 focus:outline-none focus:bg-white focus:border-sky-500 transition-colors"
+                    className="w-full px-3.5 py-2.5 bg-[#FAF9FC] border border-[#DDD6EB] rounded-lg text-sm font-medium text-[#1E1B2E] focus:outline-none focus:bg-white focus:border-[#6B21A8] transition-colors"
                   />
                 </div>
               </div>
 
               {/* Categoria */}
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5 flex items-center gap-1.5">
-                  <Tag size={14} className="text-amber-600" />
+                <label className="block text-xs font-bold uppercase tracking-wider text-[#6B6782] mb-1.5 flex items-center gap-1.5">
+                  <Tag size={14} className="text-[#6B21A8]" />
                   Categoria do Gasto
                 </label>
                 <select
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium text-slate-800 focus:outline-none focus:bg-white focus:border-amber-500 transition-colors cursor-pointer"
+                  className="w-full px-3.5 py-2.5 bg-[#FAF9FC] border border-[#DDD6EB] rounded-lg text-sm font-medium text-[#1E1B2E] focus:outline-none focus:bg-white focus:border-[#6B21A8] transition-colors cursor-pointer"
                 >
                   {CATEGORIES.map(cat => (
                     <option key={cat} value={cat}>{cat}</option>
@@ -621,13 +635,13 @@ export default function ExpensesPage() {
 
               {/* Seção Foto do Comprovante (Câmera ou Galeria) */}
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5 flex items-center gap-1.5">
-                  <Camera size={14} className="text-sky-600" />
+                <label className="block text-xs font-bold uppercase tracking-wider text-[#6B6782] mb-1.5 flex items-center gap-1.5">
+                  <Camera size={14} className="text-[#6B21A8]" />
                   Foto do Comprovante (Opcional)
                 </label>
 
                 {receiptPreview ? (
-                  <div className="relative rounded-2xl overflow-hidden border border-slate-300 bg-slate-50 p-2">
+                  <div className="relative rounded-2xl overflow-hidden border border-[#DDD6EB] bg-[#FAF9FC] p-2">
                     <img 
                       src={receiptPreview} 
                       alt="Prévia do Comprovante" 
@@ -657,13 +671,13 @@ export default function ExpensesPage() {
                     <button
                       type="button"
                       onClick={() => cameraInputRef.current?.click()}
-                      className="flex flex-col items-center justify-center gap-2 p-4 bg-slate-50 hover:bg-sky-50 border-2 border-dashed border-slate-300 hover:border-sky-400 rounded-2xl text-slate-700 hover:text-sky-700 transition-all cursor-pointer group"
+                      className="flex flex-col items-center justify-center gap-2 p-4 bg-[#FAF9FC] hover:bg-[#F5F0FF] border-2 border-dashed border-[#DDD6EB] hover:border-[#6B21A8] rounded-2xl text-[#1E1B2E] hover:text-[#6B21A8] transition-all cursor-pointer group"
                     >
-                      <div className="w-10 h-10 rounded-xl bg-sky-100 text-sky-600 flex items-center justify-center group-hover:scale-110 transition-transform">
+                      <div className="w-10 h-10 rounded-xl bg-[#F3E8FF] text-[#6B21A8] flex items-center justify-center group-hover:scale-110 transition-transform">
                         <Camera size={20} />
                       </div>
                       <span className="text-xs font-bold">Tirar Foto</span>
-                      <span className="text-[10px] text-slate-500 font-medium">Usar Câmera</span>
+                      <span className="text-[10px] text-[#6B6782] font-medium">Usar Câmera</span>
                     </button>
 
                     {/* Botão Escolher da Galeria */}

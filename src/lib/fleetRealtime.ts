@@ -1,5 +1,13 @@
 import { supabase } from './supabase';
 import { RealtimeChannel } from '@supabase/supabase-js';
+import type { TrackingMode, MotionState } from './backgroundGeolocationService';
+
+export interface TechnicianTrailPoint {
+  lat: number;
+  lng: number;
+  at: string;
+  speedKmH?: number;
+}
 
 export interface TechnicianTelemetry {
   userId: string;
@@ -11,9 +19,14 @@ export interface TechnicianTelemetry {
   speedKmH: number;
   heading: number | null;
   accuracy: number;
-  status: 'deslocamento' | 'em_atendimento' | 'pausado';
+  status: 'deslocamento' | 'em_atendimento' | 'estacionado' | 'pausado';
   currentClientName: string | null;
   updatedAt: string;
+  trackingMode?: TrackingMode;
+  motionState?: MotionState;
+  simulated?: boolean;
+  batteryLevel?: number | null;
+  isCharging?: boolean | null;
 }
 
 type PresenceListener = (technicians: Record<string, TechnicianTelemetry>) => void;
@@ -21,31 +34,67 @@ type PresenceListener = (technicians: Record<string, TechnicianTelemetry>) => vo
 class FleetRealtimeService {
   private channel: RealtimeChannel | null = null;
   private currentAdminId: string | null = null;
+  private currentUserKey: string | undefined = undefined;
   private listeners: Set<PresenceListener> = new Set();
   private isSubscribed: boolean = false;
   private latestTelemetry: TechnicianTelemetry | null = null;
   private currentPresenceState: Record<string, TechnicianTelemetry> = {};
   private activeSubscribersCount: number = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts: number = 0;
+  private lifecycleListenersAttached: boolean = false;
 
-  /**
-   * Inicializa o canal singleton para a empresa.
-   * Garante que os callbacks de presença (.on) sejam SEMPRE registrados ANTES de .subscribe(),
-   * evitando a exceção "cannot add presence callbacks after subscribe()".
-   */
-  public initChannel(companyAdminId: string, userKey?: string): RealtimeChannel {
-    if (this.channel && this.currentAdminId === companyAdminId) {
+  private attachLifecycleListeners() {
+    if (this.lifecycleListenersAttached || typeof window === 'undefined') return;
+    this.lifecycleListenersAttached = true;
+
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        this.ensureConnected();
+      }
+    };
+    window.addEventListener('online', () => this.ensureConnected());
+    document.addEventListener('visibilitychange', handleResume);
+  }
+
+  public ensureConnected() {
+    if (!this.currentAdminId) return;
+    if (this.channel && this.isSubscribed) return;
+    this.reconnectAttempts = 0;
+    this.initChannel(this.currentAdminId, this.currentUserKey, true);
+  }
+
+  private scheduleReconnect() {
+    if (!this.currentAdminId) return;
+    if (this.activeSubscribersCount === 0 && !this.latestTelemetry) return;
+    if (this.reconnectTimer) return;
+
+    const delayMs = Math.min(30000, 2000 * Math.pow(2, Math.min(this.reconnectAttempts, 4)));
+    this.reconnectAttempts += 1;
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.currentAdminId && !this.isSubscribed) {
+        this.initChannel(this.currentAdminId, this.currentUserKey, true);
+      }
+    }, delayMs);
+  }
+
+  public initChannel(companyAdminId: string, userKey?: string, forceRecreate = false): RealtimeChannel {
+    this.attachLifecycleListeners();
+
+    if (!forceRecreate && this.channel && this.currentAdminId === companyAdminId && this.isSubscribed) {
       return this.channel;
     }
 
-    // Se já havia um canal ativo para outro admin ou estado anterior, limpa antes
     if (this.channel) {
-      this.forceCleanup();
+      this.cleanupChannelOnly();
     }
 
     this.currentAdminId = companyAdminId;
+    this.currentUserKey = userKey;
     const channelName = `fleet_tracking_${companyAdminId}`;
 
-    // Remove qualquer canal prévio com esse mesmo tópico registrado na instância do Supabase
     try {
       const existingChannels = supabase.getChannels();
       const existing = existingChannels.find((c) => c.topic === `realtime:${channelName}`);
@@ -64,7 +113,6 @@ class FleetRealtimeService {
       },
     });
 
-    // CRUCIAL: Todos os callbacks .on('presence') DEVEM ser anexados ANTES de .subscribe()
     channel
       .on('presence', { event: 'sync' }, () => {
         try {
@@ -74,7 +122,10 @@ class FleetRealtimeService {
           Object.keys(state).forEach((key) => {
             const presences = state[key] as unknown as TechnicianTelemetry[];
             if (presences && presences.length > 0) {
-              activeMap[key] = presences[presences.length - 1];
+              const latest = presences[presences.length - 1];
+              if (latest && typeof latest.lat === 'number' && typeof latest.lng === 'number') {
+                activeMap[key] = latest;
+              }
             }
           });
 
@@ -93,13 +144,15 @@ class FleetRealtimeService {
         }
       });
 
-    // Agora sim executa o subscribe no canal configurado
     channel.subscribe(async (status) => {
       if (status === 'SUBSCRIBED') {
         this.isSubscribed = true;
-        console.log(`[FleetRealtime] Canal conectado com sucesso: ${channelName}`);
-        
-        // Transmite a telemetria pendente, se houver
+        this.reconnectAttempts = 0;
+        if (this.reconnectTimer) {
+          clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = null;
+        }
+
         if (this.latestTelemetry) {
           try {
             await channel.track(this.latestTelemetry);
@@ -107,8 +160,9 @@ class FleetRealtimeService {
             console.warn('[FleetRealtime] Falha ao enviar telemetria após subscribe:', trackErr);
           }
         }
-      } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR') {
+      } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
         this.isSubscribed = false;
+        this.scheduleReconnect();
       }
     });
 
@@ -116,14 +170,10 @@ class FleetRealtimeService {
     return channel;
   }
 
-  /**
-   * Assina atualizações do estado da frota
-   */
   public subscribeListener(listener: PresenceListener): () => void {
     this.listeners.add(listener);
     this.activeSubscribersCount++;
 
-    // Fornece imediatamente os dados atuais em cache se já existirem
     if (Object.keys(this.currentPresenceState).length > 0) {
       try {
         listener(this.currentPresenceState);
@@ -148,14 +198,13 @@ class FleetRealtimeService {
     });
   }
 
-  /**
-   * Envia a telemetria do técnico via WebSocket Presence
-   */
   public async track(companyAdminId: string, telemetry: TechnicianTelemetry): Promise<void> {
     this.latestTelemetry = telemetry;
 
     if (!this.channel || this.currentAdminId !== companyAdminId) {
       this.initChannel(companyAdminId, telemetry.userId);
+    } else if (!this.isSubscribed) {
+      this.ensureConnected();
     }
 
     if (this.channel && this.isSubscribed) {
@@ -163,6 +212,8 @@ class FleetRealtimeService {
         await this.channel.track(telemetry);
       } catch (err) {
         console.warn('[FleetRealtime] Falha ao atualizar presença:', err);
+        this.isSubscribed = false;
+        this.scheduleReconnect();
       }
     }
   }
@@ -171,7 +222,11 @@ class FleetRealtimeService {
     return this.currentPresenceState;
   }
 
-  private forceCleanup() {
+  private cleanupChannelOnly() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.channel) {
       try {
         this.channel.untrack();
@@ -182,13 +237,17 @@ class FleetRealtimeService {
       this.channel = null;
     }
     this.isSubscribed = false;
+  }
+
+  private forceCleanup() {
+    this.cleanupChannelOnly();
     this.currentPresenceState = {};
     this.currentAdminId = null;
+    this.currentUserKey = undefined;
   }
 
   public releaseSubscription() {
     this.activeSubscribersCount = Math.max(0, this.activeSubscribersCount - 1);
-    // Se não há mais ninguém visualizando ou transmitindo, limpa
     if (this.activeSubscribersCount === 0 && !this.latestTelemetry) {
       this.forceCleanup();
     }

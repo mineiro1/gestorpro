@@ -1,5 +1,5 @@
-const CACHE_NAME = 'gestao-pro-v8';
-const DATA_CACHE_NAME = 'gestao-pro-data-v8';
+const CACHE_NAME = 'rs-piscinas-v9';
+const DATA_CACHE_NAME = 'rs-piscinas-data-v9';
 const SYNC_STORE_NAME = 'sync-queue';
 const DB_NAME = 'gestao-pro-sync-db';
 
@@ -120,6 +120,24 @@ self.addEventListener('fetch', (event) => {
   if (!event.request.url.startsWith('http')) return;
 
   const url = event.request.url;
+  let pathname = '';
+  try {
+    pathname = new URL(url).pathname;
+  } catch {
+    return;
+  }
+
+  // Never intercept Vite dev server modules or TypeScript/JSX source files
+  if (
+    pathname.startsWith('/src/') ||
+    pathname.startsWith('/@') ||
+    pathname.startsWith('/node_modules/') ||
+    pathname.endsWith('.tsx') ||
+    pathname.endsWith('.ts') ||
+    pathname.endsWith('.jsx')
+  ) {
+    return;
+  }
 
   // 1. Tratamento específico para rotas /api/
   // Impede que retornos em HTML (como o fallback de SPA no Android / Capacitor) quebrem com SyntaxError no res.json()
@@ -206,11 +224,13 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 4. Arquivos estáticos (JS, CSS, Imagens) -> Stale-While-Revalidate
+  // 4. Arquivos estáticos (JS, CSS, Imagens) -> Stale-While-Revalidate (apenas GET)
+  if (event.request.method !== 'GET') return;
+
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       const fetchPromise = fetch(event.request).then((networkResponse) => {
-        if (event.request.method === 'GET' && networkResponse && networkResponse.status === 200) {
+        if (networkResponse && networkResponse.status === 200) {
           const responseToCache = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => {
             cache.put(event.request, responseToCache);
@@ -218,14 +238,15 @@ self.addEventListener('fetch', (event) => {
         }
         return networkResponse;
       }).catch((error) => {
-        if (!cachedResponse) throw error;
+        if (cachedResponse) return cachedResponse;
+        throw error;
       });
       return cachedResponse || fetchPromise;
     })
   );
 });
 
-console.log('SW Updated to v8');
+console.log('SW Updated to v9');
 
 // Web Push event handling (wakes up browser and displays system notification when screen is locked)
 self.addEventListener('push', function(event) {

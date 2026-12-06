@@ -6,6 +6,9 @@
     "url": "https://rspiscinas.app.br",
     "cleartext": true
   },
+  "android": {
+    "useLegacyBridge": true
+  },
   "plugins": {
     "PushNotifications": {
       "presentationOptions": ["badge", "sound", "alert"]
@@ -17,7 +20,7 @@
     },
     "BackgroundGeolocation": {
       "backgroundTitle": "RS Piscinas",
-      "backgroundMessage": "Sistema em execução."
+      "backgroundMessage": "Rastreamento de rota em execução"
     }
   }
 }

@@ -1,30 +1,87 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { supabase } from '../lib/supabase';
+import { getApiUrl } from '../lib/apiConfig';
 import { useAuth } from '../contexts/AuthContext';
 import { fleetRealtimeService, TechnicianTelemetry } from '../lib/fleetRealtime';
-import { 
-  nativeBackgroundGeolocation, 
-  GeoPoint 
+import {
+  nativeBackgroundGeolocation,
+  calculateDistanceMeters,
+  GeoPoint,
 } from '../lib/backgroundGeolocationService';
 
 export { type TechnicianTelemetry } from '../lib/fleetRealtime';
 
-// Cálculo de distância em metros (Haversine) de altíssima performance
-function calculateDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371e3; // Raio da Terra em metros
-  const p1 = (lat1 * Math.PI) / 180;
-  const p2 = (lat2 * Math.PI) / 180;
-  const dp = ((lat2 - lat1) * Math.PI) / 180;
-  const dl = ((lon2 - lon1) * Math.PI) / 180;
-  const a = Math.sin(dp / 2) * Math.sin(dp / 2) + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+const PENDING_QUEUE_STORAGE_KEY = 'rs_fleet_pending_points_v1';
+const MAX_PENDING_POINTS = 60;
+
+// Perfil equilibrado de economia de bateria:
+// - Em deslocamento (>= 20m): envia a cada >= 8 segundos
+// - Estacionado (< 20m): reduz para heartbeat leve a cada 45 segundos
+const MOVING_MIN_INTERVAL_MS = 8_000;
+const STATIONARY_HEARTBEAT_MS = 45_000;
+const SIGNIFICANT_DISPLACEMENT_METERS = 20;
+
+interface PendingTrailPoint {
+  lat: number;
+  lng: number;
+  speedKmH: number;
+  heading: number | null;
+  accuracy: number;
+  at: string;
+}
+
+function readPendingQueue(): PendingTrailPoint[] {
+  try {
+    const raw = localStorage.getItem(PENDING_QUEUE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePendingQueue(items: PendingTrailPoint[]) {
+  try {
+    localStorage.setItem(PENDING_QUEUE_STORAGE_KEY, JSON.stringify(items.slice(-MAX_PENDING_POINTS)));
+  } catch {}
+}
+
+/**
+ * Envia telemetria usando CapacitorHttp na camada nativa (Android/iOS),
+ * evitando a restrição de rede do WebView após 5 minutos com a tela apagada.
+ * Na web comum utiliza fetch com keepalive.
+ */
+async function postTelemetryPayload(
+  endpoint: string,
+  payload: Record<string, any>
+): Promise<boolean> {
+  if (Capacitor.isNativePlatform()) {
+    const response = await CapacitorHttp.post({
+      url: endpoint,
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      data: payload,
+      connectTimeout: 10000,
+      readTimeout: 10000,
+    });
+    return response.status >= 200 && response.status < 300;
+  }
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    keepalive: true,
+    body: JSON.stringify(payload),
+  });
+  return res.ok;
 }
 
 export default function EmployeeLocationTracker() {
   const { userProfile, isAdmin } = useAuth();
-  const [isServiceActive, setIsServiceActive] = useState(false);
 
-  // Armazena referências estáveis para evitar reinicializações do ciclo de vida
   const userProfileRef = useRef(userProfile);
   userProfileRef.current = userProfile;
   const isAdminRef = useRef(isAdmin);
@@ -33,25 +90,106 @@ export default function EmployeeLocationTracker() {
   const lastCoordsRef = useRef<GeoPoint | null>(null);
   const lastTransmitTimeRef = useRef<number>(0);
   const lastPointRef = useRef<{ lat: number; lng: number } | null>(null);
+  const lastSentStatusRef = useRef<string | null>(null);
   const isTransmittingRef = useRef<boolean>(false);
+  const batteryRef = useRef<{ level: number | null; charging: boolean | null }>({
+    level: null,
+    charging: null,
+  });
+
+  // Leitura passiva de bateria (sem polling) quando suportado
+  useEffect(() => {
+    let batteryObj: any = null;
+    const updateBattery = () => {
+      if (!batteryObj) return;
+      batteryRef.current = {
+        level: typeof batteryObj.level === 'number' ? Math.round(batteryObj.level * 100) : null,
+        charging: typeof batteryObj.charging === 'boolean' ? batteryObj.charging : null,
+      };
+    };
+
+    if (typeof navigator !== 'undefined' && typeof (navigator as any).getBattery === 'function') {
+      (navigator as any)
+        .getBattery()
+        .then((b: any) => {
+          batteryObj = b;
+          updateBattery();
+          b.addEventListener?.('levelchange', updateBattery);
+          b.addEventListener?.('chargingchange', updateBattery);
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      if (batteryObj) {
+        batteryObj.removeEventListener?.('levelchange', updateBattery);
+        batteryObj.removeEventListener?.('chargingchange', updateBattery);
+      }
+    };
+  }, []);
 
   useEffect(() => {
-    // Apenas colaboradores e gestores transmitem sua frota (e admin caso queira testar a telemetria)
     const currentUid = userProfile?.uid;
     const currentRole = userProfile?.role;
     if (!currentUid || currentRole === 'client') {
-      setIsServiceActive(false);
       return;
     }
 
     let isMounted = true;
 
+    const buildPayload = (point: GeoPoint) => {
+      const prof = userProfileRef.current;
+      const isAdm = isAdminRef.current;
+      const companyAdminId = isAdm ? prof?.uid : prof?.adminId || prof?.uid;
+      if (!companyAdminId || !prof?.uid) return null;
+
+      const activeClientName = localStorage.getItem('active_visit_client_name') || null;
+      const speedKmH =
+        point.speed !== null && point.speed > 0 ? Math.round(point.speed * 3.6) : 0;
+      const nowIso = new Date(point.time || Date.now()).toISOString();
+      const statusSnap = nativeBackgroundGeolocation.getStatus();
+
+      const derivedStatus: TechnicianTelemetry['status'] = activeClientName
+        ? 'em_atendimento'
+        : point.motionState === 'stationary' && speedKmH < 4
+        ? 'estacionado'
+        : 'deslocamento';
+
+      return {
+        companyAdminId,
+        nowIso,
+        telemetry: {
+          userId: prof.uid,
+          name: prof.name || 'Técnico',
+          email: prof.email || '',
+          role: prof.role || 'employee',
+          lat: point.latitude,
+          lng: point.longitude,
+          speedKmH,
+          heading: point.bearing,
+          accuracy: Math.round(point.accuracy || 0),
+          status: derivedStatus,
+          currentClientName: activeClientName,
+          updatedAt: nowIso,
+          trackingMode: statusSnap.mode,
+          motionState: point.motionState,
+          simulated: point.simulated,
+          batteryLevel: batteryRef.current.level,
+          isCharging: batteryRef.current.charging,
+        } satisfies TechnicianTelemetry,
+      };
+    };
+
     const transmitPresence = async (point: GeoPoint, force = false) => {
       if (isTransmittingRef.current && !force) return;
       lastCoordsRef.current = point;
 
+      const built = buildPayload(point);
+      if (!built) return;
+
       const now = Date.now();
       const timeSinceLast = now - lastTransmitTimeRef.current;
+      const statusChanged = lastSentStatusRef.current !== built.telemetry.status;
 
       let distanceMoved = 999;
       if (lastPointRef.current) {
@@ -63,146 +201,172 @@ export default function EmployeeLocationTracker() {
         );
       }
 
-      // THROTTLING INTELIGENTE (Zero travamento do navegador):
-      // 1. Limite mínimo de 6 segundos entre transmissões
-      if (!force && timeSinceLast < 6000) {
-        return;
-      }
+      // Throttling adaptativo de bateria:
+      // 1. Mudança de atendimento/status sempre envia imediatamente
+      // 2. Em movimento (>= 20m ou >= 4 km/h): respeita mínimo de 8s
+      // 3. Parado (< 20m): reduz para 1 heartbeat a cada 45s
+      if (!force && !statusChanged) {
+        const isMoving =
+          distanceMoved >= SIGNIFICANT_DISPLACEMENT_METERS ||
+          built.telemetry.speedKmH >= 4;
 
-      // 2. Se parado ou pouca movimentação (< 8m), atualiza o relógio a cada 15 segundos
-      if (!force && distanceMoved < 8 && timeSinceLast < 15000) {
-        return;
+        if (isMoving && timeSinceLast < MOVING_MIN_INTERVAL_MS) {
+          return;
+        }
+        if (!isMoving && timeSinceLast < STATIONARY_HEARTBEAT_MS) {
+          return;
+        }
       }
 
       lastTransmitTimeRef.current = now;
       lastPointRef.current = { lat: point.latitude, lng: point.longitude };
+      lastSentStatusRef.current = built.telemetry.status;
       isTransmittingRef.current = true;
 
+      const queuedPoints = readPendingQueue();
+      const { companyAdminId, telemetry, nowIso } = built;
+
       try {
-        const prof = userProfileRef.current;
-        const isAdm = isAdminRef.current;
-        const companyAdminId = isAdm ? prof?.uid : (prof?.adminId || prof?.uid);
-
-        if (!companyAdminId || !prof?.uid) {
-          isTransmittingRef.current = false;
-          return;
-        }
-
-        const activeClientName = localStorage.getItem('active_visit_client_name') || null;
-        const speedKmH = point.speed !== null && point.speed > 0 
-          ? Math.round(point.speed * 3.6) 
-          : 0;
-
-        const nowIso = new Date().toISOString();
-
-        const telemetry: TechnicianTelemetry = {
-          userId: prof.uid,
-          name: prof.name || 'Técnico',
-          email: prof.email || '',
-          role: prof.role || 'employee',
-          lat: point.latitude,
-          lng: point.longitude,
-          speedKmH: speedKmH,
-          heading: point.bearing,
-          accuracy: point.accuracy,
-          status: activeClientName ? 'em_atendimento' : 'deslocamento',
-          currentClientName: activeClientName,
-          updatedAt: nowIso,
-        };
-
-        // A) Transmissão via Realtime WebSocket (Entrega instantânea se conectado)
-        try {
-          await fleetRealtimeService.track(companyAdminId, telemetry);
-        } catch (wsErr) {
-          // Ignora falha transitória do WebSocket
-        }
-
-        // B) Transmissão HTTP REST contínua (Garante entrega mesmo com WebSocket suspenso em tela apagada)
-        try {
-          await fetch('/api/fleet/telemetry', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              userId: prof.uid,
-              adminId: companyAdminId,
-              name: prof.name || 'Técnico',
-              email: prof.email || '',
-              role: prof.role || 'employee',
-              lat: point.latitude,
-              lng: point.longitude,
-              speedKmH: speedKmH,
-              heading: point.bearing,
-              accuracy: point.accuracy,
-              status: activeClientName ? 'em_atendimento' : 'deslocamento',
-              currentClientName: activeClientName,
-            })
-          });
-        } catch (httpErr) {
-          // Fallback direto no Supabase se o fetch local falhar
+        // A) Realtime Presence apenas quando o app está em primeiro plano (economiza rádio em 2º plano)
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
           try {
-            await supabase.from('users').update({
-              last_location: {
-                lat: point.latitude,
-                lng: point.longitude,
-                accuracy: point.accuracy,
-              },
-              location_updated_at: nowIso,
-            }).eq('id', prof.uid);
+            await fleetRealtimeService.track(companyAdminId, telemetry);
           } catch {}
         }
-      } catch (err) {
-        console.warn('[FleetTracker] Falha geral ao despachar telemetria:', err);
+
+        // B) Transporte HTTP nativo (CapacitorHttp no APK / fetch keepalive na Web)
+        const endpoint = getApiUrl('/api/fleet/telemetry');
+        const ok = await postTelemetryPayload(endpoint, {
+          ...telemetry,
+          adminId: companyAdminId,
+          trailBatch: queuedPoints.length > 0 ? queuedPoints : undefined,
+        });
+
+        if (ok) {
+          if (queuedPoints.length > 0) {
+            writePendingQueue([]);
+          }
+        } else {
+          throw new Error('Falha HTTP ao enviar telemetria');
+        }
+      } catch {
+        // Enfileira localmente para sincronização em lote assim que o sinal voltar
+        const nextQueue = [
+          ...queuedPoints,
+          {
+            lat: telemetry.lat,
+            lng: telemetry.lng,
+            speedKmH: telemetry.speedKmH,
+            heading: telemetry.heading,
+            accuracy: telemetry.accuracy,
+            at: nowIso,
+          },
+        ];
+        writePendingQueue(nextQueue);
+
+        // Fallback direto no Supabase caso o servidor intermediário esteja indisponível
+        try {
+          await supabase
+            .from('users')
+            .update({
+              last_location: {
+                lat: telemetry.lat,
+                lng: telemetry.lng,
+                accuracy: telemetry.accuracy,
+                speedKmH: telemetry.speedKmH,
+                heading: telemetry.heading,
+                status: telemetry.status,
+                currentClientName: telemetry.currentClientName,
+                trackingMode: telemetry.trackingMode,
+                motionState: telemetry.motionState,
+                simulated: telemetry.simulated,
+                batteryLevel: telemetry.batteryLevel,
+              },
+              location_updated_at: nowIso,
+            })
+            .eq('id', telemetry.userId);
+        } catch {}
       } finally {
         isTransmittingRef.current = false;
       }
     };
 
-    // Ouvinte para mudanças de atendimento em tempo real
+    // Na web, envia último ponto antes da aba fechar/ocultar via sendBeacon
+    const flushViaBeaconWeb = () => {
+      if (Capacitor.isNativePlatform()) return;
+      const point = lastCoordsRef.current;
+      if (!point || typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') {
+        return;
+      }
+      const built = buildPayload(point);
+      if (!built) return;
+      try {
+        const endpoint = getApiUrl('/api/fleet/telemetry');
+        const blob = new Blob(
+          [
+            JSON.stringify({
+              ...built.telemetry,
+              adminId: built.companyAdminId,
+              trailBatch: readPendingQueue(),
+            }),
+          ],
+          { type: 'application/json' }
+        );
+        navigator.sendBeacon(endpoint, blob);
+      } catch {}
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushViaBeaconWeb();
+      } else if (lastCoordsRef.current) {
+        transmitPresence(lastCoordsRef.current, true);
+      }
+    };
+
     const handleActiveVisitChange = () => {
       if (lastCoordsRef.current) {
         transmitPresence(lastCoordsRef.current, true);
       }
     };
+
+    const handleOnline = () => {
+      fleetRealtimeService.ensureConnected();
+      if (lastCoordsRef.current) {
+        transmitPresence(lastCoordsRef.current, true);
+      }
+    };
+
     window.addEventListener('active_visit_change', handleActiveVisitChange);
     window.addEventListener('storage', handleActiveVisitChange);
+    window.addEventListener('pagehide', flushViaBeaconWeb);
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
-    // Inicia o serviço com Foreground Service nativo, Áudio Keep-Alive e Web Worker
-    nativeBackgroundGeolocation.start((point) => {
-      if (isMounted) {
-        setIsServiceActive(true);
-        transmitPresence(point);
-      }
-    }).catch((err) => {
-      console.warn('[EmployeeLocationTracker] Falha ao inicializar rastreamento nativo:', err);
-    });
+    nativeBackgroundGeolocation
+      .start((point) => {
+        if (isMounted) {
+          transmitPresence(point);
+        }
+      })
+      .catch((err) => {
+        console.warn('[EmployeeLocationTracker] Falha ao iniciar serviço de localização:', err);
+      });
 
     return () => {
       isMounted = false;
-      setIsServiceActive(false);
       window.removeEventListener('active_visit_change', handleActiveVisitChange);
       window.removeEventListener('storage', handleActiveVisitChange);
+      window.removeEventListener('pagehide', flushViaBeaconWeb);
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
 
       nativeBackgroundGeolocation.stop().catch((err) => {
-        console.warn('[EmployeeLocationTracker] Falha ao encerrar rastreador nativo:', err);
+        console.warn('[EmployeeLocationTracker] Falha ao encerrar serviço de localização:', err);
       });
     };
   }, [userProfile?.uid, userProfile?.role]);
 
-  // Exibe a janela flutuante informativa no telefone apenas para colaboradores/técnicos em serviço
-  if (!isServiceActive || userProfile?.role === 'client') {
-    return null;
-  }
-
-  return (
-    <div 
-      className="fixed bottom-20 left-4 z-40 flex items-center gap-2 bg-slate-900/90 backdrop-blur-md text-white text-[11px] font-semibold px-3 py-1.5 rounded-full shadow-lg border border-slate-700/80 pointer-events-none select-none transition-all duration-300 animate-in fade-in"
-      title="Rastreamento em segundo plano ativo"
-    >
-      <span className="relative flex h-2 w-2">
-        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-        <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-      </span>
-      <span className="text-slate-200 tracking-wide">Serviço em execução</span>
-    </div>
-  );
+  // Rastreamento gerenciado silenciosamente pelo SO — nenhum badge exibido aos colaboradores
+  return null;
 }

@@ -3,6 +3,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { openWhatsApp, sendMetaMessage, sendEvolutionMessage, sendAstraCallsMessage, getEffectiveWhatsAppProvider, resolveAdminWhatsAppSettings } from '../lib/whatsapp';
 import { formatClientMessageTemplate } from '../lib/messageTemplates';
+import { confirmDialog } from '../lib/feedbackBus';
 import { 
   MessageCircle, AlertCircle, Clock, History, Settings, X, Play, MessageSquare, 
   Calendar, CheckCircle, XCircle, DollarSign, RefreshCw, Bell, QrCode, Copy, 
@@ -10,6 +11,8 @@ import {
 } from 'lucide-react';
 import { generateReceiptImageBase64, downloadReceiptImage, copyReceiptImageToClipboard } from '../lib/receiptGenerator';
 import { getPersistentBusinessData, savePersistentBusinessData, DEFAULT_PIX_KEY, DEFAULT_PIX_RECEIVER } from '../lib/persistentBusinessData';
+import { GenericPageSkeleton } from '../components/SkeletonLoaders';
+import NfseEmitPromptModal, { type NfsePromptTarget } from '../components/NfseEmitPromptModal';
 
 interface ClientBilling {
   id: string;
@@ -56,6 +59,7 @@ export default function Billing() {
   const [receiptToast, setReceiptToast] = useState<{ text: string; isError?: boolean } | null>(null);
 
   const [fetchTrigger, setRefreshTrigger] = useState(0);
+  const [nfsePromptTarget, setNfsePromptTarget] = useState<NfsePromptTarget | null>(null);
 
   // WhatsApp Settings State
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
@@ -411,7 +415,11 @@ export default function Billing() {
         return true;
       } catch (err: any) {
         console.error(err);
-        if (confirm(`Falha no AstraCalls (${err.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar o recibo manualmente?`)) {
+        if (await confirmDialog({
+          title: 'Envio manual pelo WhatsApp',
+          message: `Falha no AstraCalls (${err.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar o recibo manualmente?`,
+          confirmLabel: 'Abrir WhatsApp',
+        })) {
           if (receiptImageBase64) copyReceiptImageToClipboard(receiptImageBase64);
           openWhatsApp(`55${cleanPhone}`, message);
         }
@@ -424,7 +432,11 @@ export default function Billing() {
         return true;
       } catch (err: any) {
         console.error(err);
-        if (confirm(`Falha na API Meta (${err.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar o recibo manualmente?`)) {
+        if (await confirmDialog({
+          title: 'Envio manual pelo WhatsApp',
+          message: `Falha na API Meta (${err.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar o recibo manualmente?`,
+          confirmLabel: 'Abrir WhatsApp',
+        })) {
           if (receiptImageBase64) copyReceiptImageToClipboard(receiptImageBase64);
           openWhatsApp(`55${cleanPhone}`, message);
         }
@@ -437,7 +449,11 @@ export default function Billing() {
         return true;
       } catch (err: any) {
         console.error(err);
-        if (confirm(`Falha na Evolution API (${err.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar o recibo manualmente?`)) {
+        if (await confirmDialog({
+          title: 'Envio manual pelo WhatsApp',
+          message: `Falha na Evolution API (${err.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar o recibo manualmente?`,
+          confirmLabel: 'Abrir WhatsApp',
+        })) {
           if (receiptImageBase64) copyReceiptImageToClipboard(receiptImageBase64);
           openWhatsApp(`55${cleanPhone}`, message);
         }
@@ -746,7 +762,11 @@ export default function Billing() {
       } catch (error: any) {
         setSentClients(prev => ({ ...prev, [client.id]: 'error' }));
         console.error(error);
-        if (confirm(`Falha no AstraCalls (${error.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar manualmente?`)) {
+        if (await confirmDialog({
+          title: 'Envio manual pelo WhatsApp',
+          message: `Falha no AstraCalls (${error.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar manualmente?`,
+          confirmLabel: 'Abrir WhatsApp',
+        })) {
           openWhatsApp(`55${cleanPhone}`, message);
         }
       }
@@ -758,7 +778,11 @@ export default function Billing() {
       } catch (error: any) {
         setSentClients(prev => ({ ...prev, [client.id]: 'error' }));
         console.error(error);
-        if (confirm(`Falha na API Meta (${error.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar manualmente?`)) {
+        if (await confirmDialog({
+          title: 'Envio manual pelo WhatsApp',
+          message: `Falha na API Meta (${error.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar manualmente?`,
+          confirmLabel: 'Abrir WhatsApp',
+        })) {
           openWhatsApp(`55${cleanPhone}`, message);
         }
       }
@@ -770,7 +794,11 @@ export default function Billing() {
       } catch (error: any) {
         setSentClients(prev => ({ ...prev, [client.id]: 'error' }));
         console.error(error);
-        if (confirm(`Falha na Evolution API (${error.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar manualmente?`)) {
+        if (await confirmDialog({
+          title: 'Envio manual pelo WhatsApp',
+          message: `Falha na Evolution API (${error.message}).\n\nDeseja abrir o WhatsApp no seu aparelho para enviar manualmente?`,
+          confirmLabel: 'Abrir WhatsApp',
+        })) {
           openWhatsApp(`55${cleanPhone}`, message);
         }
       }
@@ -792,7 +820,14 @@ export default function Billing() {
 
     if (effectiveProvider !== 'manual') {
       const apiName = effectiveProvider === 'astracalls' ? "WhatsApp (AstraCalls)" : (effectiveProvider === 'meta' ? "API Oficial (Meta)" : "Evolution API");
-      if (!silent && !confirm(`Deseja enviar ${clients.length} mensagens automaticamente via ${apiName}?`)) return;
+      if (!silent) {
+        const confirmed = await confirmDialog({
+          title: 'Disparo automático em lote',
+          message: `Deseja enviar ${clients.length} mensagens automaticamente via ${apiName}?`,
+          confirmLabel: 'Enviar agora',
+        });
+        if (!confirmed) return;
+      }
       
       setSendingBatch(true);
       setSendingProgress({ current: 0, total: clients.length });
@@ -891,7 +926,7 @@ export default function Billing() {
 
 
   if (loading) {
-    return <div className="flex justify-center items-center h-64">Carregando notificações...</div>;
+    return <GenericPageSkeleton rows={6} />;
   }
 
   const getBillingList = () => {
@@ -979,7 +1014,7 @@ export default function Billing() {
       }
 
       const currentAdminId = userProfile.role === 'admin' ? userProfile.uid : userProfile.adminId;
-      const { error: insertError } = await supabase.from('payments').insert({
+      const { data: insertedPayment, error: insertError } = await supabase.from('payments').insert({
         admin_id: currentAdminId,
         client_id: data.id,
         amount: totalAmountPaid,
@@ -994,7 +1029,7 @@ export default function Billing() {
         status: 'pago',
         paid_date: new Date().toISOString().split('T')[0],
         due_date: clientToPay.dueDate || new Date().toISOString().split('T')[0]
-      });
+      }).select('id').single();
       
       if(insertError) throw new Error(insertError.message);
 
@@ -1014,10 +1049,21 @@ export default function Billing() {
         );
       }
 
+      const settledTarget: NfsePromptTarget = {
+        clientId: data.id,
+        clientName: clientToPay.name,
+        clientDocument: data.cpf_cnpj || '',
+        paymentId: insertedPayment?.id || null,
+        amount: totalAmountPaid,
+        refMonth,
+        refYear,
+      };
+
       setPaymentModalOpen(false);
       setClientToPay(null);
       setCustomReceiptMessage('');
       setRefreshTrigger(prev => prev + 1); // trigger refresh
+      setNfsePromptTarget(settledTarget);
     } catch (err: any) {
       console.error(err);
       alert("Erro ao registrar pagamento: " + (err.message || ''));
@@ -1027,42 +1073,50 @@ export default function Billing() {
   };
 
   return (
-    <div className="max-w-7xl mx-auto">
-      <div className="mb-8 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-800">Central de Cobranças e Notificações</h1>
-          <p className="text-gray-600 mt-1 text-sm">Gerencie os vencimentos e envie lembretes via WhatsApp.</p>
-        </div>
-        <div className="flex items-center gap-3 w-full sm:w-auto justify-end flex-wrap">
-          <button
-            onClick={() => setRefreshTrigger(prev => prev + 1)}
-            disabled={isRefreshing}
-            className="bg-white border border-gray-200 text-gray-700 px-3.5 py-2 rounded-lg hover:bg-gray-50 active:bg-gray-100 transition-all shadow-sm flex items-center font-medium text-sm disabled:opacity-60 shrink-0"
-            title="Atualizar lista de cobranças"
-          >
-            <RefreshCw size={17} className={`mr-1.5 text-primary ${isRefreshing ? 'animate-spin' : ''}`} />
-            <span>{isRefreshing ? 'Atualizando...' : 'Atualizar'}</span>
-          </button>
-          {isAdmin && (
-            <>
-              <button
-                onClick={handleTriggerPushBilling}
-                disabled={testingPush}
-                className="bg-amber-50 border border-amber-200 text-amber-900 px-3.5 py-2 rounded-lg hover:bg-amber-100 active:bg-amber-200 transition-all shadow-sm flex items-center font-medium text-sm disabled:opacity-60 shrink-0"
-                title="Disparar no seu celular as notificações de cobrança exclusivas dos seus clientes"
-              >
-                <Bell size={17} className={`mr-1.5 text-amber-600 ${testingPush ? 'animate-bounce' : ''}`} />
-                <span>{testingPush ? 'Disparando...' : 'Testar Push no Celular'}</span>
-              </button>
-              <button
-                onClick={() => setSettingsModalOpen(true)}
-                className="bg-gray-100 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-200 transition-colors flex items-center font-medium text-sm"
-              >
-                <Settings size={18} className="mr-1.5" />
-                Configurar Mensagens
-              </button>
-            </>
-          )}
+    <div className="max-w-7xl mx-auto space-y-6 pb-12">
+      <div className="bg-white rounded-2xl border border-[#E6E2F0] shadow-[0_1px_3px_rgba(46,11,92,0.05)] overflow-hidden">
+        <div className="h-1.5 bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED]" />
+        <div className="p-5 sm:p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-[#6B21A8] text-white flex items-center justify-center shadow-xs shrink-0">
+              <Bell size={22} />
+            </div>
+            <div>
+              <h1 className="text-xl sm:text-2xl font-bold text-[#1E1B2E] tracking-tight">Central de Cobranças e Notificações</h1>
+              <p className="text-[#6B6782] mt-0.5 text-sm">Gerencie os vencimentos e envie lembretes via WhatsApp.</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5 w-full sm:w-auto justify-end flex-wrap">
+            <button
+              onClick={() => setRefreshTrigger(prev => prev + 1)}
+              disabled={isRefreshing}
+              className="bg-white border border-[#D8D0E8] text-[#5B21B6] px-3.5 py-2 rounded-lg hover:bg-[#F5F0FF] transition-all flex items-center font-semibold text-sm disabled:opacity-60 shrink-0"
+              title="Atualizar lista de cobranças"
+            >
+              <RefreshCw size={16} className={`mr-1.5 text-[#6B21A8] ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span>{isRefreshing ? 'Atualizando...' : 'Atualizar'}</span>
+            </button>
+            {isAdmin && (
+              <>
+                <button
+                  onClick={handleTriggerPushBilling}
+                  disabled={testingPush}
+                  className="bg-amber-50 border border-amber-200 text-amber-900 px-3.5 py-2 rounded-lg hover:bg-amber-100 active:bg-amber-200 transition-all flex items-center font-semibold text-sm disabled:opacity-60 shrink-0"
+                  title="Disparar no seu celular as notificações de cobrança exclusivas dos seus clientes"
+                >
+                  <Bell size={16} className={`mr-1.5 text-amber-600 ${testingPush ? 'animate-bounce' : ''}`} />
+                  <span>{testingPush ? 'Disparando...' : 'Testar Push no Celular'}</span>
+                </button>
+                <button
+                  onClick={() => setSettingsModalOpen(true)}
+                  className="bg-[#6B21A8] text-white px-4 py-2 rounded-lg hover:bg-[#581C87] transition-colors flex items-center font-semibold text-sm shadow-xs"
+                >
+                  <Settings size={17} className="mr-1.5" />
+                  Configurar Mensagens
+                </button>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1163,64 +1217,64 @@ export default function Billing() {
         </div>
       )}
 
-      {/* Tabs Menu */}
-      <div className="flex overflow-x-auto space-x-2 mb-6 pb-2 hide-scrollbar">
+      {/* Sticky Tabs Menu */}
+      <div className="sticky top-0 z-20 -mx-1 px-1 py-2 bg-[#F5F4F9]/95 dark:bg-[#0F0A1A]/95 backdrop-blur-md flex overflow-x-auto space-x-2 no-scrollbar">
         <button
           onClick={() => setActiveTab('all')}
-          className={`px-5 py-2.5 rounded-xl font-semibold whitespace-nowrap transition-colors flex items-center ${activeTab === 'all' ? 'bg-gray-800 text-white' : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200'}`}
+          className={`px-5 py-2.5 rounded-xl font-semibold whitespace-nowrap transition-colors flex items-center text-sm cursor-pointer ${activeTab === 'all' ? 'bg-[#6B21A8] text-white shadow-xs' : 'bg-white dark:bg-[#171126] text-[#6B6782] dark:text-[#A89EC0] hover:bg-[#FAF8FF] dark:hover:bg-[#221938] border border-[#E6E2F0] dark:border-[#2E2348]'}`}
         >
           Todos Pendentes
-          <span className={`ml-2 px-2 py-0.5 rounded-full text-xs ${activeTab === 'all' ? 'bg-gray-600 text-white' : 'bg-gray-100'}`}>
+          <span className={`ml-2 px-2 py-0.5 rounded-full text-xs tabular-nums ${activeTab === 'all' ? 'bg-white/20 text-white' : 'bg-[#F5F4F9] dark:bg-[#221938] text-[#6B6782] dark:text-[#C4B8DC]'}`}>
             {delayedClients.length + todayClients.length + upcomingClients.length}
           </span>
         </button>
         <button
           onClick={() => setActiveTab('delayed')}
-          className={`px-5 py-2.5 rounded-xl font-semibold whitespace-nowrap transition-colors flex items-center ${activeTab === 'delayed' ? 'bg-red-50 border-2 border-red-200 text-red-700' : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200'}`}
+          className={`px-5 py-2.5 rounded-xl font-semibold whitespace-nowrap transition-colors flex items-center text-sm cursor-pointer ${activeTab === 'delayed' ? 'bg-red-50 dark:bg-red-950/50 border-2 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300' : 'bg-white dark:bg-[#171126] text-[#6B6782] dark:text-[#A89EC0] hover:bg-[#FAF8FF] dark:hover:bg-[#221938] border border-[#E6E2F0] dark:border-[#2E2348]'}`}
         >
-          <AlertCircle size={18} className="mr-2" />
+          <AlertCircle size={17} className="mr-2" />
           Atrasados
-          <span className={`ml-2 px-2 py-0.5 rounded-full text-xs font-bold ${activeTab === 'delayed' ? 'bg-red-200 text-red-800' : 'bg-gray-100'}`}>
+          <span className={`ml-2 px-2 py-0.5 rounded-full text-xs font-bold tabular-nums ${activeTab === 'delayed' ? 'bg-red-200 dark:bg-red-900/70 text-red-800 dark:text-red-200' : 'bg-[#F5F4F9] dark:bg-[#221938] text-[#6B6782] dark:text-[#C4B8DC]'}`}>
             {delayedClients.length}
           </span>
         </button>
         <button
           onClick={() => setActiveTab('today')}
-          className={`px-5 py-2.5 rounded-xl font-semibold whitespace-nowrap transition-colors flex items-center ${activeTab === 'today' ? 'bg-blue-50 border-2 border-blue-200 text-blue-700' : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200'}`}
+          className={`px-5 py-2.5 rounded-xl font-semibold whitespace-nowrap transition-colors flex items-center text-sm cursor-pointer ${activeTab === 'today' ? 'bg-[#F3E8FF] dark:bg-[#2E1E52] border-2 border-[#D8B4FE] dark:border-[#7C3AED] text-[#6B21A8] dark:text-[#E9D5FF]' : 'bg-white dark:bg-[#171126] text-[#6B6782] dark:text-[#A89EC0] hover:bg-[#FAF8FF] dark:hover:bg-[#221938] border border-[#E6E2F0] dark:border-[#2E2348]'}`}
         >
-          <Calendar size={18} className="mr-2" />
+          <Calendar size={17} className="mr-2" />
           Hoje
-          <span className={`ml-2 px-2 py-0.5 rounded-full text-xs font-bold ${activeTab === 'today' ? 'bg-blue-200 text-blue-800' : 'bg-gray-100'}`}>
+          <span className={`ml-2 px-2 py-0.5 rounded-full text-xs font-bold tabular-nums ${activeTab === 'today' ? 'bg-[#E9D5FF] dark:bg-[#4C2F85] text-[#581C87] dark:text-[#F3E8FF]' : 'bg-[#F5F4F9] dark:bg-[#221938] text-[#6B6782] dark:text-[#C4B8DC]'}`}>
             {todayClients.length}
           </span>
         </button>
         <button
           onClick={() => setActiveTab('upcoming')}
-          className={`px-5 py-2.5 rounded-xl font-semibold whitespace-nowrap transition-colors flex items-center ${activeTab === 'upcoming' ? 'bg-yellow-50 border-2 border-yellow-200 text-yellow-700' : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200'}`}
+          className={`px-5 py-2.5 rounded-xl font-semibold whitespace-nowrap transition-colors flex items-center text-sm cursor-pointer ${activeTab === 'upcoming' ? 'bg-amber-50 dark:bg-amber-950/50 border-2 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300' : 'bg-white dark:bg-[#171126] text-[#6B6782] dark:text-[#A89EC0] hover:bg-[#FAF8FF] dark:hover:bg-[#221938] border border-[#E6E2F0] dark:border-[#2E2348]'}`}
         >
-          <Clock size={18} className="mr-2" />
+          <Clock size={17} className="mr-2" />
           Em Breve
-          <span className={`ml-2 px-2 py-0.5 rounded-full text-xs font-bold ${activeTab === 'upcoming' ? 'bg-yellow-200 text-yellow-800' : 'bg-gray-100'}`}>
+          <span className={`ml-2 px-2 py-0.5 rounded-full text-xs font-bold tabular-nums ${activeTab === 'upcoming' ? 'bg-amber-200 dark:bg-amber-900/70 text-amber-900 dark:text-amber-200' : 'bg-[#F5F4F9] dark:bg-[#221938] text-[#6B6782] dark:text-[#C4B8DC]'}`}>
             {upcomingClients.length}
           </span>
         </button>
       </div>
 
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+      <div className="rs-card overflow-hidden">
         {/* Bulk Action Header */}
         {(isAdmin || isManager) && ((activeTab === 'delayed' && delayedClients.length > 0) || 
          (activeTab === 'today' && todayClients.length > 0) || 
          (activeTab === 'upcoming' && upcomingClients.length > 0)) ? (
-          <div className="bg-gray-50 px-6 py-4 border-b border-gray-100 flex items-center justify-between">
-            <span className="text-sm font-medium text-gray-600">Ações em Lote:</span>
+          <div className="bg-[#FAF9FC] dark:bg-[#1E1631] px-6 py-4 border-b border-[#EFEBF7] dark:border-[#2E2348] flex items-center justify-between">
+            <span className="text-sm font-semibold text-[#6B6782] dark:text-[#A89EC0]">Ações em Lote:</span>
             <button 
               onClick={() => processQueue(getBillingList())} 
               disabled={sendingBatch}
-              className={`flex items-center px-4 py-2 rounded-lg font-medium text-sm transition-colors text-white ${
+              className={`flex items-center px-4 py-2 rounded-lg font-semibold text-sm transition-colors text-white shadow-xs cursor-pointer ${
                 sendingBatch ? 'bg-gray-400 cursor-not-allowed' :
                 activeTab === 'delayed' ? 'bg-red-600 hover:bg-red-700' : 
-                activeTab === 'today' ? 'bg-blue-600 hover:bg-blue-700' : 
-                'bg-yellow-500 hover:bg-yellow-600'
+                activeTab === 'today' ? 'bg-[#6B21A8] hover:bg-[#581C87]' : 
+                'bg-amber-500 hover:bg-amber-600'
               }`}
             >
               <Play size={16} className="mr-2" />
@@ -1232,36 +1286,36 @@ export default function Billing() {
         <div className="p-0">
           {currentList.length === 0 ? (
             <div className="text-center py-16 px-4">
-              <div className="bg-gray-50 rounded-full w-20 h-20 flex items-center justify-center mx-auto mb-4">
-                <AlertCircle size={32} className="text-gray-400" />
+              <div className="bg-[#F5F4F9] dark:bg-[#221938] rounded-full w-20 h-20 flex items-center justify-center mx-auto mb-4">
+                <AlertCircle size={32} className="text-[#948FA8] dark:text-[#83779E]" />
               </div>
-              <p className="text-gray-500 font-medium">Nenhum cliente para esta categoria.</p>
+              <p className="text-[#6B6782] dark:text-[#A89EC0] font-medium">Nenhum cliente para esta categoria.</p>
             </div>
           ) : (
-            <ul className="divide-y divide-gray-100">
+            <ul className="divide-y divide-[#EFEBF7] dark:divide-[#2E2348]">
               {currentList.map(client => (
-                <li key={client.id} className="p-6 hover:bg-gray-50 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <li key={client.id} className="p-5 sm:p-6 hover:bg-[#FAF8FF] dark:hover:bg-[#1E1631]/70 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="flex-1">
-                    <div className="flex items-center gap-3 mb-1">
-                      <h3 className="font-bold text-gray-900 text-lg">{client.name}</h3>
+                    <div className="flex flex-wrap items-center gap-2.5 mb-1">
+                      <h3 className="font-bold text-[#1E1B2E] dark:text-[#F4F1FA] text-base sm:text-lg">{client.name}</h3>
                       {getStatusBadge(client.status, client.dueDate)}
                       {sentClients[client.id] === 'success' && (
-                        <span className="flex items-center text-xs font-semibold text-green-600 bg-green-50 px-2 py-1 rounded-full">
+                        <span className="flex items-center text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-1 rounded-full">
                           <CheckCircle size={14} className="mr-1" /> Enviado
                         </span>
                       )}
                       {sentClients[client.id] === 'error' && (
-                        <span className="flex items-center text-xs font-semibold text-red-600 bg-red-50 px-2 py-1 rounded-full">
+                        <span className="flex items-center text-xs font-semibold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/60 px-2 py-1 rounded-full">
                           <XCircle size={14} className="mr-1" /> Falha
                         </span>
                       )}
                     </div>
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-6 text-sm text-gray-500">
-                      <span className="font-semibold text-gray-700 font-mono text-base tracking-tight">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-6 text-sm text-[#6B6782] dark:text-[#A89EC0]">
+                      <span className="font-semibold text-[#1E1B2E] dark:text-[#F4F1FA] font-mono tabular-nums text-base tracking-tight">
                         R$ {(client.monthlyFee + (client.extraAmount || 0)).toFixed(2)}
                       </span>
                       {client.extraAmount && client.extraAmount > 0 && (
-                        <span className="text-xs text-pink-600 bg-pink-50 px-2 py-0.5 rounded-full font-medium">
+                        <span className="text-xs text-pink-600 dark:text-pink-300 bg-pink-50 dark:bg-pink-950/50 px-2 py-0.5 rounded-full font-medium">
                           + R$ {client.extraAmount.toFixed(2)} Extra
                         </span>
                       )}
@@ -1712,45 +1766,45 @@ export default function Billing() {
                 )}
 
                 {waSettings.useMetaApi && (
-                  <div className="space-y-4 bg-blue-50/50 p-4 rounded-lg border border-blue-100 animate-fade-in">
-                    <h5 className="text-sm font-bold text-blue-900">Credenciais WAME / Meta API</h5>
-                    <p className="text-xs text-blue-700 mb-4 font-medium">Aviso: Textos livres só chegam se o cliente acionou você nas últimas 24h. Use templates aprovados para o 1º contato.</p>
+                  <div className="space-y-4 bg-[#F5F0FF] p-4 rounded-xl border border-[#DDD6EB] animate-fade-in">
+                    <h5 className="text-sm font-bold text-[#2E0B5C]">Credenciais WAME / Meta API</h5>
+                    <p className="text-xs text-[#6B21A8] mb-4 font-medium">Aviso: Textos livres só chegam se o cliente acionou você nas últimas 24h. Use templates aprovados para o 1º contato.</p>
                     
-                    <div className="bg-white p-3 rounded border border-blue-200 mb-4">
-                      <p className="text-xs font-semibold text-gray-500 mb-1">URL DO WEBHOOK (WAME/META):</p>
-                      <code className="text-sm text-gray-800 break-all select-all">
+                    <div className="bg-white p-3 rounded-lg border border-[#E6E2F0] mb-4">
+                      <p className="text-xs font-semibold text-[#6B6782] mb-1">URL DO WEBHOOK (WAME/META):</p>
+                      <code className="text-sm text-[#1E1B2E] break-all select-all">
                         {window.location.origin}/api/webhook/wame
                       </code>
-                      <p className="text-xs text-gray-500 mt-2"><b>Eventos necessários:</b> messages</p>
+                      <p className="text-xs text-[#6B6782] mt-2"><b>Eventos necessários:</b> messages</p>
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-gray-700 mb-1">Server URL (Opcional - deixe vazio para oficial)</label>
+                      <label className="block text-xs font-medium text-[#1E1B2E] mb-1">Server URL (Opcional - deixe vazio para oficial)</label>
                       <input
                         type="text"
                         placeholder="https://graph.facebook.com/v19.0 ou https://us.api-wa.me"
                         value={waSettings.metaServerUrl || ''}
                         onChange={e => setWaSettings({...waSettings, metaServerUrl: e.target.value})}
-                        className="w-full px-3 py-2 border border-blue-200 rounded-md focus:ring-blue-500 focus:border-blue-500 outline-none text-sm bg-white mb-3"
+                        className="w-full px-3 py-2 border border-[#DDD6EB] rounded-lg focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none text-sm bg-white mb-3"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-gray-700 mb-1">Access Token (ou Key)</label>
+                      <label className="block text-xs font-medium text-[#1E1B2E] mb-1">Access Token (ou Key)</label>
                       <input
                         type="password"
                         placeholder="EAAIXXX..."
                         value={waSettings.metaToken}
                         onChange={e => setWaSettings({...waSettings, metaToken: e.target.value})}
-                        className="w-full px-3 py-2 border border-blue-200 rounded-md focus:ring-blue-500 focus:border-blue-500 outline-none text-sm bg-white"
+                        className="w-full px-3 py-2 border border-[#DDD6EB] rounded-lg focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none text-sm bg-white"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-gray-700 mb-1">ID do Número de Telefone (Phone Number ID)</label>
+                      <label className="block text-xs font-medium text-[#1E1B2E] mb-1">ID do Número de Telefone (Phone Number ID)</label>
                       <input
                         type="text"
                         placeholder="Ex: 1045938493849"
                         value={waSettings.metaPhoneNumberId}
                         onChange={e => setWaSettings({...waSettings, metaPhoneNumberId: e.target.value})}
-                        className="w-full px-3 py-2 border border-blue-200 rounded-md focus:ring-blue-500 focus:border-blue-500 outline-none text-sm bg-white"
+                        className="w-full px-3 py-2 border border-[#DDD6EB] rounded-lg focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none text-sm bg-white"
                       />
                     </div>
                   </div>
@@ -2152,6 +2206,11 @@ export default function Billing() {
           </div>
         </div>
       )}
+
+      <NfseEmitPromptModal
+        target={nfsePromptTarget}
+        onClose={() => setNfsePromptTarget(null)}
+      />
     </div>
   );
 }

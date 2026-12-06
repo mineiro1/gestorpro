@@ -7,6 +7,7 @@ import { openMap } from '../lib/maps';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { useRealtimeUpdates } from '../hooks/useRealtimeUpdates';
+import { GenericPageSkeleton } from '../components/SkeletonLoaders';
 
 export default function VisitsHistory() {
   const { userProfile, isAdmin, isManager } = useAuth();
@@ -225,65 +226,73 @@ export default function VisitsHistory() {
   };
 
   if (loading) {
-    return <div className="p-8">Carregando histórico...</div>;
+    return <GenericPageSkeleton rows={5} />;
   }
 
   return (
-    <div className="max-w-6xl mx-auto pb-12">
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-8 gap-4">
-        <div className="flex items-center">
-          <History className="text-primary mr-3" size={32} />
-          <h1 className="text-3xl font-bold text-gray-800">Histórico Geral de Visitas</h1>
-        </div>
-        
-        <div className="flex items-center gap-3 w-full md:w-auto justify-end">
-          <button
-            onClick={() => fetchData(true)}
-            disabled={isRefreshing}
-            className="flex items-center justify-center bg-white border border-gray-200 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-50 active:bg-gray-100 transition-all shadow-sm shrink-0 font-medium text-sm disabled:opacity-60"
-            title="Atualizar lista de visitas"
-          >
-            <RefreshCw size={17} className={`mr-2 text-primary ${isRefreshing ? 'animate-spin' : ''}`} />
-            {isRefreshing ? 'Atualizando...' : 'Atualizar'}
-          </button>
+    <div className="max-w-7xl mx-auto pb-12 space-y-6">
+      <div className="rs-card overflow-hidden">
+        <div className="h-1.5 bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED]" />
+        <div className="p-5 sm:p-6 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-[#6B21A8] text-white flex items-center justify-center shadow-xs shrink-0">
+              <History size={22} />
+            </div>
+            <div>
+              <h1 className="text-xl sm:text-2xl font-bold text-[#1E1B2E] dark:text-[#F4F1FA] tracking-tight">Histórico Geral de Visitas</h1>
+              <p className="text-sm text-[#6B6782] dark:text-[#A89EC0]">Consulte atendimentos realizados, fotos e gere relatórios em PDF</p>
+            </div>
+          </div>
           
-          <button
-            onClick={handleGenerateReport}
-            className="flex items-center bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 transition-colors shrink-0 font-medium text-sm shadow-sm"
-          >
-            <Download size={18} className="mr-2" />
-            Gerar Relatório (PDF)
-          </button>
+          <div className="flex items-center gap-2.5 w-full md:w-auto justify-end">
+            <button
+              onClick={() => fetchData(true)}
+              disabled={isRefreshing}
+              className="flex items-center justify-center bg-white dark:bg-[#1E1631] border border-[#D8D0E8] dark:border-[#342754] text-[#5B21B6] dark:text-[#D8B4FE] px-4 py-2 rounded-lg hover:bg-[#F5F0FF] dark:hover:bg-[#2A1D47] transition-all shrink-0 font-semibold text-sm disabled:opacity-60 cursor-pointer"
+              title="Atualizar lista de visitas"
+            >
+              <RefreshCw size={16} className={`mr-2 text-[#6B21A8] dark:text-[#C084FC] ${isRefreshing ? 'animate-spin' : ''}`} />
+              {isRefreshing ? 'Atualizando...' : 'Atualizar'}
+            </button>
+            
+            <button
+              onClick={handleGenerateReport}
+              className="flex items-center bg-[#6B21A8] text-white px-4 py-2 rounded-lg hover:bg-[#581C87] transition-colors shrink-0 font-semibold text-sm shadow-xs"
+            >
+              <Download size={17} className="mr-2" />
+              Gerar Relatório (PDF)
+            </button>
+          </div>
         </div>
       </div>
 
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6 mb-8 flex flex-col md:flex-row gap-4 items-end">
+      <div className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(46,11,92,0.05)] border border-[#E6E2F0] p-5 sm:p-6 flex flex-col md:flex-row gap-4 items-end">
         <div className="flex-1 w-full">
-          <label className="block text-sm font-medium text-gray-700 mb-1">Data Inicial</label>
+          <label className="block text-xs font-bold uppercase tracking-wider text-[#6B6782] mb-1.5">Data Inicial</label>
           <input
             type="date"
             value={startDate}
             onChange={(e) => setStartDate(e.target.value)}
-            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-primary focus:border-primary outline-none"
+            className="w-full px-3.5 py-2 border border-[#DDD6EB] rounded-lg text-sm text-[#1E1B2E] focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none"
           />
         </div>
         <div className="flex-1 w-full">
-          <label className="block text-sm font-medium text-gray-700 mb-1">Data Final</label>
+          <label className="block text-xs font-bold uppercase tracking-wider text-[#6B6782] mb-1.5">Data Final</label>
           <input
             type="date"
             value={endDate}
             onChange={(e) => setEndDate(e.target.value)}
-            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-primary focus:border-primary outline-none"
+            className="w-full px-3.5 py-2 border border-[#DDD6EB] rounded-lg text-sm text-[#1E1B2E] focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none"
           />
         </div>
         
         {(isAdmin || isManager) && (
           <div className="flex-1 w-full">
-            <label className="block text-sm font-medium text-gray-700 mb-1">Colaborador</label>
+            <label className="block text-xs font-bold uppercase tracking-wider text-[#6B6782] mb-1.5">Colaborador</label>
             <select
               value={selectedEmployeeFilter}
               onChange={(e) => setSelectedEmployeeFilter(e.target.value)}
-              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-primary focus:border-primary outline-none bg-white"
+              className="w-full px-3.5 py-2 border border-[#DDD6EB] rounded-lg text-sm text-[#1E1B2E] focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none bg-white"
             >
               <option value="">Todos</option>
               {Object.values(employees).map((emp: any) => (
@@ -294,22 +303,22 @@ export default function VisitsHistory() {
         )}
       </div>
 
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+      <div className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(46,11,92,0.05)] border border-[#E6E2F0] overflow-hidden">
         {filteredVisits.length === 0 ? (
-          <div className="p-8 text-center text-gray-500">
+          <div className="p-10 text-center text-[#6B6782]">
             Nenhuma visita encontrada para os filtros selecionados.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-gray-50 text-gray-700 text-sm border-b border-gray-200">
-                  <th className="p-4 font-semibold">Data/Hora</th>
-                  <th className="p-4 font-semibold">Cliente</th>
-                  <th className="p-4 font-semibold">Colaborador</th>
-                  <th className="p-4 font-semibold">Observações</th>
-                  <th className="p-4 font-semibold">Anexos</th>
-                  {(isAdmin || isManager) && <th className="p-4 font-semibold text-right">Ações</th>}
+                <tr className="bg-[#FAF9FC] text-[#6B6782] text-xs uppercase tracking-wider border-b border-[#EFEBF7]">
+                  <th className="p-4 font-bold">Data/Hora</th>
+                  <th className="p-4 font-bold">Cliente</th>
+                  <th className="p-4 font-bold">Colaborador</th>
+                  <th className="p-4 font-bold">Observações</th>
+                  <th className="p-4 font-bold">Anexos</th>
+                  {(isAdmin || isManager) && <th className="p-4 font-bold text-right">Ações</th>}
                 </tr>
               </thead>
               <tbody>
@@ -318,18 +327,18 @@ export default function VisitsHistory() {
                   const empName = visit.employee_id ? (employees[visit.employee_id]?.name || 'Colaborador') : 'Administrador';
                   
                   return (
-                    <tr key={visit.id} className="border-b border-gray-100 hover:bg-gray-50 transition-colors">
-                      <td className="p-4 text-sm text-gray-600 whitespace-nowrap">
+                    <tr key={visit.id} className="border-b border-[#EFEBF7] hover:bg-[#FAF8FF] transition-colors">
+                      <td className="p-4 text-sm text-[#6B6782] whitespace-nowrap tabular-nums">
                         {visit.date ? new Date(visit.date).toLocaleString('pt-BR') : '-'}
                       </td>
-                      <td className="p-4 font-medium text-gray-800">
+                      <td className="p-4 font-semibold text-[#1E1B2E]">
                         {clients[visit.client_id] && (isAdmin || isManager) ? (
-                          <Link to={`/clients/${visit.client_id}`} className="text-blue-600 hover:underline">
+                          <Link to={`/clients/${visit.client_id}`} className="text-[#6B21A8] hover:underline">
                             {clientName}
                           </Link>
                         ) : clientName}
                       </td>
-                      <td className="p-4 text-sm text-gray-600">
+                      <td className="p-4 text-sm text-[#6B6782]">
                         {empName}
                       </td>
                       <td className="p-4 text-sm text-gray-700 max-w-sm truncate" title={visit.notes}>
@@ -373,7 +382,7 @@ export default function VisitsHistory() {
                                 }
                                 if(lat && lng) openMap({ lat, lng });
                               }}
-                              className="text-xs font-semibold text-blue-600 bg-blue-50 px-2 py-1 rounded hover:bg-blue-100 flex items-center transition-colors border-none"
+                              className="text-xs font-semibold text-[#6B21A8] bg-[#F3E8FF] px-2.5 py-1 rounded-lg hover:bg-[#E9D5FF] flex items-center transition-colors border-none"
                             >
                               <MapPin size={12} className="mr-1" /> Mapa
                             </button>
@@ -385,14 +394,14 @@ export default function VisitsHistory() {
                           <div className="flex justify-end gap-2">
                              <button
                                onClick={() => handleEditClick(visit)}
-                               className="text-blue-600 hover:text-blue-800 p-2 rounded-full hover:bg-blue-50 transition-colors"
+                               className="text-[#6B21A8] hover:text-[#581C87] p-2 rounded-lg hover:bg-[#F5F0FF] transition-colors"
                                title="Editar Visita"
                              >
                                <Edit size={18} />
                              </button>
                              <button
                                onClick={() => handleDeleteVisitClick(visit.id)}
-                               className="text-red-500 hover:text-red-700 p-2 rounded-full hover:bg-red-50 transition-colors"
+                               className="text-red-500 hover:text-red-700 p-2 rounded-lg hover:bg-red-50 transition-colors"
                                title="Excluir Visita"
                              >
                                <Trash2 size={18} />

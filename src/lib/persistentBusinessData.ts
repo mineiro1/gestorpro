@@ -32,6 +32,25 @@ export async function getPersistentBusinessData(adminId?: string): Promise<Persi
   const targetId = adminId || '698dfcdd-7c91-4df5-aaee-eae9e67f15ae';
   let notesFoundInUsers = false;
 
+  // 0. Prioriza tabela dedicada public.client_security_notes (quando criada)
+  try {
+    const { data: noteRows, error: noteErr } = await supabase
+      .from('client_security_notes')
+      .select('client_id, note')
+      .eq('admin_id', targetId);
+
+    if (!noteErr && Array.isArray(noteRows) && noteRows.length > 0) {
+      const notesMap: Record<string, string> = {};
+      for (const r of noteRows) {
+        if (r.client_id && r.note) {
+          notesMap[String(r.client_id)] = String(r.note);
+        }
+      }
+      result.client_security_notes = notesMap;
+      notesFoundInUsers = true;
+    }
+  } catch {}
+
   // 1. Tentar ler da tabela users (whatsapp_settings)
   try {
     const { data: userRow } = await supabase
@@ -46,7 +65,7 @@ export async function getPersistentBusinessData(adminId?: string): Promise<Persi
       if (wa.pixReceiverName) result.pixReceiverName = wa.pixReceiverName;
       if (wa.pixKeyType) result.pixKeyType = wa.pixKeyType;
       if (wa.autoAppendPix !== undefined) result.autoAppendPix = wa.autoAppendPix;
-      if (wa.client_security_notes !== undefined && wa.client_security_notes !== null) {
+      if (!notesFoundInUsers && wa.client_security_notes !== undefined && wa.client_security_notes !== null) {
         result.client_security_notes = { ...wa.client_security_notes };
         notesFoundInUsers = true;
       }
@@ -150,6 +169,25 @@ export async function savePersistentBusinessData(
     console.error('[PersistentBizData] Erro ao atualizar users:', e);
   }
 
+  // 1b. Sincroniza avisos fixos na tabela dedicada public.client_security_notes (se já criada)
+  if (updates.client_security_notes !== undefined) {
+    try {
+      const entries = Object.entries(merged.client_security_notes || {}).filter(
+        ([, val]) => typeof val === 'string' && val.trim().length > 0
+      );
+      if (entries.length > 0) {
+        const nowIso = new Date().toISOString();
+        const rows = entries.map(([clientId, note]) => ({
+          client_id: clientId,
+          admin_id: targetAdminId,
+          note: note.trim(),
+          updated_at: nowIso,
+        }));
+        await supabase.from('client_security_notes').upsert(rows, { onConflict: 'client_id' });
+      }
+    } catch {}
+  }
+
   // 2. Grava backup permanente na tabela settings
   try {
     const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(merged))));
@@ -215,6 +253,15 @@ export async function deletePersistentSecurityNote(
 
   // Remove permanentemente o aviso do cliente
   delete currentNotes[clientId];
+
+  // Remove também na tabela dedicada public.client_security_notes (se já criada)
+  try {
+    await supabase
+      .from('client_security_notes')
+      .delete()
+      .eq('client_id', clientId)
+      .eq('admin_id', targetAdminId);
+  } catch {}
 
   // 2. Salva a nova lista em todas as camadas (users, settings backup, localStorage)
   await savePersistentBusinessData(targetAdminId, {

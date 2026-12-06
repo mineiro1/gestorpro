@@ -143,18 +143,42 @@ export function evaluateClientContract(
 }
 
 /**
- * Loads contract metadata for all clients from settings table
+ * Loads contract metadata for all clients from dedicated public.client_contracts table
+ * (with seamless fallback to legacy settings/localStorage if SQL migration hasn't run yet)
  */
-export async function loadContractsMetadata(): Promise<Record<string, { lastAdjustmentDate?: string; customStartDate?: string; lastPercent?: number }>> {
+export async function loadContractsMetadata(): Promise<Record<string, { lastAdjustmentDate?: string; customStartDate?: string; lastPercent?: number; status?: string }>> {
+  const result: Record<string, any> = {};
+
+  // 1. Prioriza tabela dedicada public.client_contracts
+  try {
+    const { data: contractRows, error: contractErr } = await supabase
+      .from('client_contracts')
+      .select('client_id, custom_start_date, last_adjustment_date, last_percent, status');
+
+    if (!contractErr && Array.isArray(contractRows)) {
+      for (const row of contractRows) {
+        result[row.client_id] = {
+          customStartDate: row.custom_start_date || undefined,
+          lastAdjustmentDate: row.last_adjustment_date || undefined,
+          lastPercent: row.last_percent !== null && row.last_percent !== undefined ? Number(row.last_percent) : undefined,
+          status: row.status || 'active',
+        };
+      }
+      if (contractRows.length > 0) {
+        return result;
+      }
+    }
+  } catch {}
+
+  // 2. Fallback legado (settings + localStorage)
   try {
     const { data, error } = await supabase
       .from('settings')
       .select('id, updated_at')
       .like('id', 'contract_meta_%');
 
-    if (error || !data) return {};
+    if (error || !data) return result;
 
-    const result: Record<string, any> = {};
     for (const row of data) {
       const clientId = row.id.replace('contract_meta_', '');
       try {
@@ -168,12 +192,12 @@ export async function loadContractsMetadata(): Promise<Record<string, { lastAdju
     }
     return result;
   } catch (e) {
-    return {};
+    return result;
   }
 }
 
 /**
- * Records an annual price adjustment in Supabase and locally
+ * Records an annual price adjustment in Supabase (clients + client_contracts) with fallback
  */
 export async function saveContractAdjustment(
   clientId: string,
@@ -187,21 +211,40 @@ export async function saveContractAdjustment(
       lastAdjustmentDate: nowIso,
       lastPercent: percentage,
       customStartDate: customStartDate || undefined,
+      status: 'adjusted',
       updatedAt: nowIso
     };
 
-    // 1. Update client in Supabase
-    const { error: clientError } = await supabase
+    // 1. Update client in Supabase and fetch admin_id
+    const { data: updatedClient, error: clientError } = await supabase
       .from('clients')
       .update({
         monthly_price: newPrice,
         monthly_fee: newPrice
       })
-      .eq('id', clientId);
+      .eq('id', clientId)
+      .select('admin_id')
+      .maybeSingle();
 
     if (clientError) throw clientError;
 
-    // 2. Persist metadata in settings table and localStorage
+    // 2. Persist in dedicated public.client_contracts table (se criada)
+    try {
+      await supabase.from('client_contracts').upsert(
+        {
+          client_id: clientId,
+          admin_id: updatedClient?.admin_id || 'default',
+          custom_start_date: customStartDate || null,
+          last_adjustment_date: nowIso,
+          last_percent: percentage,
+          status: 'adjusted',
+          updated_at: nowIso,
+        },
+        { onConflict: 'client_id' }
+      );
+    } catch {}
+
+    // 3. Fallback local + settings
     try {
       localStorage.setItem(`contract_meta_${clientId}`, JSON.stringify(meta));
       await supabase.from('settings').upsert({
@@ -229,6 +272,26 @@ export async function keepContractPrice(clientId: string): Promise<boolean> {
       status: 'kept',
       updatedAt: nowIso
     };
+
+    try {
+      const { data: cli } = await supabase
+        .from('clients')
+        .select('admin_id')
+        .eq('id', clientId)
+        .maybeSingle();
+
+      await supabase.from('client_contracts').upsert(
+        {
+          client_id: clientId,
+          admin_id: cli?.admin_id || 'default',
+          last_adjustment_date: nowIso,
+          last_percent: 0,
+          status: 'kept',
+          updated_at: nowIso,
+        },
+        { onConflict: 'client_id' }
+      );
+    } catch {}
 
     try {
       localStorage.setItem(`contract_meta_${clientId}`, JSON.stringify(meta));

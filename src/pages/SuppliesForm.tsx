@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase';
 import { Package, Send, ArrowLeft, Settings, Plus, Trash2, X, Save } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { openWhatsApp, sendEvolutionMessage, sendMetaMessage, sendAstraCallsMessage, getEffectiveWhatsAppProvider, resolveAdminWhatsAppSettings } from '../lib/whatsapp';
+import { listPartnerStores, type PartnerStore } from '../lib/partnersApi';
 
 const PREDEFINED_PRODUCTS = [
   'Balde de Cloro 10kg',
@@ -39,6 +40,7 @@ export default function SuppliesForm() {
   const [isManaging, setIsManaging] = useState(false);
   const [customProducts, setCustomProducts] = useState<{name: string, defaultUnit: string}[]>([]);
   const [waSettings, setWaSettings] = useState<any>(null);
+  const [partnerStoresList, setPartnerStoresList] = useState<PartnerStore[]>([]);
   const [showPartnerModal, setShowPartnerModal] = useState(false);
   const [selectedPartners, setSelectedPartners] = useState<string[]>([]);
   const [lastSentData, setLastSentData] = useState<{ products: SupplyItem[] } | null>(null);
@@ -49,6 +51,13 @@ export default function SuppliesForm() {
       const resolved = await resolveAdminWhatsAppSettings(client?.admin_id, userProfile);
       if (resolved && Object.keys(resolved).length > 0) {
         setWaSettings(resolved);
+      }
+      try {
+        const stores = await listPartnerStores();
+        setPartnerStoresList(stores);
+      } catch {
+        const legacy = resolved?.partnerStores || (userProfile?.whatsappSettings as any)?.partnerStores || [];
+        setPartnerStoresList(Array.isArray(legacy) ? legacy : []);
       }
     };
     if (userProfile || client) fetchSettings();
@@ -165,7 +174,7 @@ export default function SuppliesForm() {
 
     const effectiveProvider = getEffectiveWhatsAppProvider(settings);
     const companyName = settings?.companyName || 'nossa empresa';
-    const partnerStores = settings?.partnerStores || [];
+    const partnerStores = partnerStoresList.length > 0 ? partnerStoresList : (settings?.partnerStores || []);
     
     const storesToSend = partnerStores.filter((p: any) => selectedPartners.includes(p.phone));
     
@@ -242,7 +251,7 @@ export default function SuppliesForm() {
     }
 
     const effectiveProvider = getEffectiveWhatsAppProvider(settings);
-    const partnerStores = settings?.partnerStores || [];
+    const partnerStores = partnerStoresList.length > 0 ? partnerStoresList : (settings?.partnerStores || []);
     
     setLastSentData({ products: selected });
     
@@ -288,57 +297,65 @@ export default function SuppliesForm() {
   }
 
   return (
-    <div className="max-w-4xl mx-auto pb-12">
-      <div className="flex items-center mb-6">
-        <button onClick={() => navigate('/clients')} className="mr-4 text-gray-500 hover:text-gray-700">
-          <ArrowLeft size={24} />
-        </button>
-        <div>
-          <h1 className="text-2xl font-bold text-gray-800 flex items-center">
-            <Package className="mr-2" /> Insumos para {client?.name}
-          </h1>
-          <p className="text-gray-600">Selecione os produtos necessários para a piscina deste cliente.</p>
-        </div>
-        <div className="ml-auto">
-          <button 
-            onClick={() => setIsManaging(true)}
-            className="flex items-center text-sm bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-2 rounded-lg transition-colors"
-          >
-            <Settings size={16} className="mr-2" />
-            Gerenciar Estoque
-          </button>
+    <div className="max-w-5xl mx-auto pb-12 space-y-6">
+      <div className="bg-white rounded-2xl border border-[#E6E2F0] shadow-[0_1px_3px_rgba(46,11,92,0.05)] overflow-hidden">
+        <div className="h-1.5 bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED]" />
+        <div className="p-5 sm:p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <button onClick={() => navigate('/clients')} className="p-2 rounded-lg border border-[#D8D0E8] text-[#5B21B6] hover:bg-[#F5F0FF] transition-colors">
+              <ArrowLeft size={18} />
+            </button>
+            <div className="w-11 h-11 rounded-xl bg-[#6B21A8] text-white flex items-center justify-center shadow-xs shrink-0">
+              <Package size={22} />
+            </div>
+            <div>
+              <h1 className="text-xl sm:text-2xl font-bold text-[#1E1B2E] tracking-tight">
+                Insumos para {client?.name}
+              </h1>
+              <p className="text-sm text-[#6B6782]">Selecione os produtos necessários para a piscina deste cliente.</p>
+            </div>
+          </div>
+          <div>
+            <button 
+              onClick={() => setIsManaging(true)}
+              className="flex items-center text-sm bg-[#6B21A8] hover:bg-[#581C87] text-white px-4 py-2 rounded-lg transition-colors font-semibold shadow-xs"
+            >
+              <Settings size={16} className="mr-2" />
+              Gerenciar Estoque
+            </button>
+          </div>
         </div>
       </div>
 
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+      <div className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(46,11,92,0.05)] border border-[#E6E2F0] overflow-hidden">
         <div className="p-6">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-gray-50 border-b border-gray-200">
-                  <th className="p-3 font-semibold text-gray-600 w-1/2">Produto</th>
-                  <th className="p-3 font-semibold text-gray-600 w-1/4">Quantidade</th>
-                  <th className="p-3 font-semibold text-gray-600 w-1/4">Unidade de Medida</th>
+                <tr className="bg-[#FAF9FC] border-b border-[#EFEBF7] text-xs uppercase tracking-wider">
+                  <th className="p-3 font-bold text-[#6B6782] w-1/2">Produto</th>
+                  <th className="p-3 font-bold text-[#6B6782] w-1/4">Quantidade</th>
+                  <th className="p-3 font-bold text-[#6B6782] w-1/4">Unidade de Medida</th>
                 </tr>
               </thead>
               <tbody>
                 {supplies.map((supply, index) => (
-                  <tr key={index} className="border-b border-gray-100 hover:bg-gray-50 transition-colors">
-                    <td className="p-3 font-medium text-gray-800">{supply.name}</td>
+                  <tr key={index} className="border-b border-[#EFEBF7] hover:bg-[#FAF8FF] transition-colors">
+                    <td className="p-3 font-semibold text-[#1E1B2E]">{supply.name}</td>
                     <td className="p-3">
                       <input
                         type="number"
                         min="0"
                         step="0.1"
                         placeholder="0"
-                        className="w-full px-3 py-2 border border-gray-300 rounded focus:ring-primary focus:border-primary outline-none"
+                        className="w-full px-3 py-2 border border-[#DDD6EB] rounded-lg focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none text-sm"
                         value={supply.quantity}
                         onChange={(e) => handleUpdateSupply(index, 'quantity', e.target.value)}
                       />
                     </td>
                     <td className="p-3">
                       <select
-                        className="w-full px-3 py-2 border border-gray-300 rounded focus:ring-primary focus:border-primary outline-none bg-white"
+                        className="w-full px-3 py-2 border border-[#DDD6EB] rounded-lg focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none bg-white text-sm"
                         value={supply.unit}
                         onChange={(e) => handleUpdateSupply(index, 'unit', e.target.value)}
                       >
@@ -461,7 +478,7 @@ export default function SuppliesForm() {
               </p>
               
               <div className="space-y-3">
-                {(waSettings?.partnerStores || (userProfile?.whatsappSettings as any)?.partnerStores || []).map((store: any, idx: number) => (
+                {(partnerStoresList.length > 0 ? partnerStoresList : (waSettings?.partnerStores || (userProfile?.whatsappSettings as any)?.partnerStores || [])).map((store: any, idx: number) => (
                   <label key={idx} className="flex items-center p-3 border border-gray-200 rounded-lg cursor-pointer hover:bg-gray-50 transition-colors">
                     <input
                       type="checkbox"

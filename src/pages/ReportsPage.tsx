@@ -731,79 +731,83 @@ export default function ReportsPage() {
       
       {/* Toast Feedback */}
       {toastMessage && (
-        <div className="fixed top-4 right-4 z-[110] bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-2xl border border-slate-700 text-xs font-bold flex items-center gap-2 animate-in fade-in slide-in-from-top-2">
+        <div className="fixed top-4 right-4 z-[110] bg-[#2E0B5C] text-white px-4 py-2.5 rounded-xl shadow-2xl border border-white/15 text-xs font-bold flex items-center gap-2 animate-in fade-in slide-in-from-top-2">
           <CheckCircle2 size={16} className="text-emerald-400" />
           <span>{toastMessage}</span>
         </div>
       )}
 
-      {/* Header com Alto Contraste e Responsividade Mobile */}
-      <div className="flex flex-col gap-4 border-b border-slate-200 pb-4">
-        <div>
-          <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-sky-600 mb-1">
-            <BarChart3 size={15} />
-            Controladoria & Inteligência Financeira
+      {/* Header */}
+      <div className="rs-card overflow-hidden">
+        <div className="h-1.5 bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED]" />
+        <div className="p-5 sm:p-6 flex flex-col gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-[#6B21A8] text-white flex items-center justify-center shadow-xs shrink-0">
+              <BarChart3 size={22} />
+            </div>
+            <div>
+              <h1 className="text-xl sm:text-2xl font-bold text-[#1E1B2E] dark:text-[#F4F1FA] tracking-tight">
+                Relatório Financeiro Mensal
+              </h1>
+              <p className="text-xs sm:text-sm text-[#6B6782] dark:text-[#A89EC0] mt-0.5">
+                Consulte receitas recebidas, despesas lançadas e o resultado operacional consolidado.
+              </p>
+            </div>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
-            Relatório Financeiro Mensal
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-            Consulte receitas recebidas, despesas lançadas e o resultado operacional consolidado.
-          </p>
-        </div>
 
-        {/* Linha de Controles Mobile-First */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-          {/* Seletor de Mês e Atualizar */}
-          <div className="flex items-center gap-2 w-full sm:w-auto">
-            <div className="flex-1 sm:flex-none flex items-center gap-2 bg-white px-3 py-2 rounded-xl border border-slate-300 shadow-xs">
-              <Calendar size={16} className="text-sky-600 shrink-0" />
-              <input 
-                type="month" 
-                value={selectedMonth}
-                onChange={(e) => setSelectedMonth(e.target.value)}
-                className="text-xs sm:text-sm font-bold text-slate-800 bg-transparent focus:outline-none w-full cursor-pointer"
-              />
+          {/* Linha de Controles Mobile-First */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-2 border-t border-[#EFEBF7] dark:border-[#2E2348]">
+            {/* Seletor de Mês e Atualizar */}
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <div className="flex-1 sm:flex-none flex items-center gap-2 bg-[#FAF9FC] dark:bg-[#1E1631] px-3 py-2 rounded-lg border border-[#DDD6EB] dark:border-[#342754]">
+                <Calendar size={16} className="text-[#6B21A8] dark:text-[#C084FC] shrink-0" />
+                <input 
+                  type="month" 
+                  value={selectedMonth}
+                  onChange={(e) => setSelectedMonth(e.target.value)}
+                  className="text-xs sm:text-sm font-bold text-[#1E1B2E] dark:text-[#F4F1FA] bg-transparent focus:outline-none w-full cursor-pointer"
+                />
+              </div>
+
+              <button
+                onClick={loadReportData}
+                disabled={loading}
+                className="p-2.5 bg-white dark:bg-[#1E1631] border border-[#D8D0E8] dark:border-[#342754] hover:bg-[#F5F0FF] dark:hover:bg-[#2A1D47] text-[#5B21B6] dark:text-[#D8B4FE] rounded-lg transition-colors cursor-pointer shrink-0"
+                title="Atualizar dados do relatório"
+              >
+                <RefreshCw size={17} className={loading ? "animate-spin text-[#6B21A8] dark:text-[#C084FC]" : ""} />
+              </button>
             </div>
 
-            <button
-              onClick={loadReportData}
-              disabled={loading}
-              className="p-2.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-xl transition-colors shadow-xs cursor-pointer shrink-0"
-              title="Atualizar dados do relatório"
-            >
-              <RefreshCw size={17} className={loading ? "animate-spin text-sky-600" : ""} />
-            </button>
-          </div>
+            {/* Botões de Ação Principais com Alinhamento Perfeito no Celular */}
+            <div className="grid grid-cols-3 sm:flex items-center gap-2 w-full sm:w-auto">
+              <button
+                onClick={handlePrint}
+                className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-[#6B21A8] hover:bg-[#581C87] text-white font-semibold text-xs rounded-lg shadow-xs transition-colors cursor-pointer"
+                title="Abrir prévia e imprimir relatório"
+              >
+                <Printer size={15} />
+                <span>Imprimir</span>
+              </button>
 
-          {/* Botões de Ação Principais com Alinhamento Perfeito no Celular */}
-          <div className="grid grid-cols-3 sm:flex items-center gap-2 w-full sm:w-auto">
-            <button
-              onClick={handlePrint}
-              className="flex items-center justify-center gap-1.5 px-3 py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
-              title="Abrir prévia e imprimir relatório"
-            >
-              <Printer size={15} />
-              <span>Imprimir</span>
-            </button>
+              <button
+                onClick={handleShareWhatsApp}
+                className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-lg shadow-xs transition-colors cursor-pointer"
+                title="Compartilhar resumo financeiro no WhatsApp"
+              >
+                <MessageCircle size={15} />
+                <span>WhatsApp</span>
+              </button>
 
-            <button
-              onClick={handleShareWhatsApp}
-              className="flex items-center justify-center gap-1.5 px-3 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
-              title="Compartilhar resumo financeiro no WhatsApp"
-            >
-              <MessageCircle size={15} />
-              <span>WhatsApp</span>
-            </button>
-
-            <button
-              onClick={handleExportCSV}
-              className="flex items-center justify-center gap-1.5 px-3 py-2.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
-              title="Exportar planilha CSV"
-            >
-              <Download size={15} />
-              <span>CSV</span>
-            </button>
+              <button
+                onClick={handleExportCSV}
+                className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-white dark:bg-[#1E1631] hover:bg-[#F5F0FF] dark:hover:bg-[#2A1D47] border border-[#D8D0E8] dark:border-[#342754] text-[#5B21B6] dark:text-[#D8B4FE] font-semibold text-xs rounded-lg transition-colors cursor-pointer"
+                title="Exportar planilha CSV"
+              >
+                <Download size={15} />
+                <span>CSV</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -811,18 +815,18 @@ export default function ReportsPage() {
       {/* CARDS PRINCIPAIS: RESUMO EXECUTIVO DO MÊS */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {/* Total Recebido */}
-        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col justify-between">
+        <div className="rs-card rs-card-interactive p-4 sm:p-5 flex flex-col justify-between">
           <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-600">Total Recebido</span>
-            <span className="p-1.5 rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-200">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#6B6782] dark:text-[#A89EC0]">Total Recebido</span>
+            <span className="p-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
               <ArrowUpRight size={16} />
             </span>
           </div>
           <div>
-            <p className="text-2xl sm:text-3xl font-black text-emerald-600 tracking-tight">
+            <p className="text-2xl sm:text-3xl font-black text-emerald-600 dark:text-emerald-400 tracking-tight tabular-nums">
               {formatCurrency(totalRevenues)}
             </p>
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between text-[11px] text-slate-500 font-medium mt-1">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between text-[11px] text-[#6B6782] dark:text-[#A89EC0] font-medium mt-1 tabular-nums">
               <span>Mensalidades: {formatCurrency(totalMonthlyPlanRevenue)}</span>
               <span>Avulsos: {formatCurrency(totalOneOffRevenue)}</span>
             </div>
@@ -830,31 +834,31 @@ export default function ReportsPage() {
         </div>
 
         {/* Total Despesas */}
-        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col justify-between">
+        <div className="rs-card rs-card-interactive p-4 sm:p-5 flex flex-col justify-between">
           <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-600">Total Despesas</span>
-            <span className="p-1.5 rounded-lg bg-rose-50 text-rose-600 border border-rose-200">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#6B6782] dark:text-[#A89EC0]">Total Despesas</span>
+            <span className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800">
               <ArrowDownRight size={16} />
             </span>
           </div>
           <div>
-            <p className="text-2xl sm:text-3xl font-black text-rose-600 tracking-tight">
+            <p className="text-2xl sm:text-3xl font-black text-rose-600 dark:text-rose-400 tracking-tight tabular-nums">
               - {formatCurrency(totalMonthExpenses)}
             </p>
-            <p className="text-[11px] text-slate-500 font-medium mt-1">
+            <p className="text-[11px] text-[#6B6782] dark:text-[#A89EC0] font-medium mt-1">
               {monthExpenses.length} lançamento{monthExpenses.length !== 1 ? 's' : ''} registrado{monthExpenses.length !== 1 ? 's' : ''}
             </p>
           </div>
         </div>
 
         {/* Saldo Líquido Operacional */}
-        <div className={`border rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col justify-between ${
+        <div className={`rs-card rs-card-interactive p-4 sm:p-5 flex flex-col justify-between ${
           isProfitable 
-            ? 'bg-gradient-to-br from-emerald-50/50 to-white border-emerald-300' 
-            : 'bg-gradient-to-br from-rose-50/50 to-white border-rose-300'
+            ? 'border-emerald-300 dark:border-emerald-800' 
+            : 'border-rose-300 dark:border-rose-800'
         }`}>
           <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-700">Resultado Líquido</span>
+            <span className="text-xs font-bold uppercase tracking-wider text-[#6B6782] dark:text-[#A89EC0]">Resultado Líquido</span>
             <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
               isProfitable ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
             }`}>
@@ -862,30 +866,30 @@ export default function ReportsPage() {
             </span>
           </div>
           <div>
-            <p className={`text-2xl sm:text-3xl font-black tracking-tight ${
-              isProfitable ? 'text-emerald-700' : 'text-rose-700'
+            <p className={`text-2xl sm:text-3xl font-black tracking-tight tabular-nums ${
+              isProfitable ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
             }`}>
               {formatCurrency(netBalance)}
             </p>
-            <p className="text-[11px] text-slate-600 font-semibold mt-1">
-              Margem Líquida: <strong className={isProfitable ? 'text-emerald-700' : 'text-rose-700'}>{profitMargin}%</strong>
+            <p className="text-[11px] text-[#6B6782] dark:text-[#A89EC0] font-semibold mt-1 tabular-nums">
+              Margem Líquida: <strong className={isProfitable ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}>{profitMargin}%</strong>
             </p>
           </div>
         </div>
 
         {/* Meta / Carteira Ativa da Época Selecionada */}
-        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col justify-between">
+        <div className="rs-card rs-card-interactive p-4 sm:p-5 flex flex-col justify-between">
           <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-600">Meta da Época</span>
-            <span className="p-1.5 rounded-lg bg-sky-50 text-sky-600 border border-sky-200">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#6B6782] dark:text-[#A89EC0]">Meta da Época</span>
+            <span className="p-2 rounded-full bg-[#F3E8FF] dark:bg-[#2A1D47] text-[#6B21A8] dark:text-[#D8B4FE]">
               <DollarSign size={16} />
             </span>
           </div>
           <div>
-            <p className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
+            <p className="text-2xl sm:text-3xl font-extrabold text-[#1E1B2E] dark:text-[#F4F1FA] tracking-tight tabular-nums">
               {formatCurrency(monthContractStats.contractTarget)}
             </p>
-            <p className="text-[11px] text-slate-500 font-medium mt-1">
+            <p className="text-[11px] text-[#6B6782] dark:text-[#A89EC0] font-medium mt-1">
               {monthContractStats.activeCount} clientes ativos na época ({getMonthFormattedName()})
             </p>
           </div>
@@ -893,40 +897,40 @@ export default function ReportsPage() {
       </div>
 
       {/* NAVEGAÇÃO POR ABAS 100% RESPONSIVA (SEM TRANSBORDAMENTO) */}
-      <div className="bg-slate-200/80 p-1 rounded-2xl flex items-center gap-1 w-full overflow-hidden">
+      <div className="bg-[#EFEBF7] p-1 rounded-xl border border-[#E6E2F0] flex items-center gap-1 w-full overflow-hidden">
         <button
           onClick={() => setActiveTab('overview')}
-          className={`flex-1 py-2 px-1 sm:px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
+          className={`flex-1 py-2 px-1 sm:px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
             activeTab === 'overview'
-              ? 'bg-white text-slate-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-white/40'
+              ? 'bg-[#6B21A8] text-white shadow-xs'
+              : 'text-[#6B6782] hover:text-[#1E1B2E] hover:bg-white/60'
           }`}
         >
-          <PieChart size={14} className={activeTab === 'overview' ? 'text-sky-600' : 'text-slate-500'} />
+          <PieChart size={14} className={activeTab === 'overview' ? 'text-white' : 'text-[#6B6782]'} />
           <span className="truncate">Visão Geral</span>
         </button>
 
         <button
           onClick={() => setActiveTab('revenues')}
-          className={`flex-1 py-2 px-1 sm:px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
+          className={`flex-1 py-2 px-1 sm:px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
             activeTab === 'revenues'
-              ? 'bg-white text-emerald-700 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-white/40'
+              ? 'bg-[#6B21A8] text-white shadow-xs'
+              : 'text-[#6B6782] hover:text-[#1E1B2E] hover:bg-white/60'
           }`}
         >
-          <ArrowUpRight size={14} className={activeTab === 'revenues' ? 'text-emerald-600' : 'text-slate-500'} />
+          <ArrowUpRight size={14} className={activeTab === 'revenues' ? 'text-white' : 'text-emerald-600'} />
           <span className="truncate">Receitas ({monthPayments.length})</span>
         </button>
 
         <button
           onClick={() => setActiveTab('expenses')}
-          className={`flex-1 py-2 px-1 sm:px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
+          className={`flex-1 py-2 px-1 sm:px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
             activeTab === 'expenses'
-              ? 'bg-white text-rose-700 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-white/40'
+              ? 'bg-[#6B21A8] text-white shadow-xs'
+              : 'text-[#6B6782] hover:text-[#1E1B2E] hover:bg-white/60'
           }`}
         >
-          <Receipt size={14} className={activeTab === 'expenses' ? 'text-rose-600' : 'text-slate-500'} />
+          <Receipt size={14} className={activeTab === 'expenses' ? 'text-white' : 'text-rose-600'} />
           <span className="truncate">Despesas ({monthExpenses.length})</span>
         </button>
       </div>
@@ -938,11 +942,11 @@ export default function ReportsPage() {
         <div className="space-y-4 sm:space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
             {/* Gráfico / Tabela Comparativa dos Últimos 6 Meses */}
-            <div className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 shadow-xs">
+            <div className="lg:col-span-8 bg-white border border-[#E6E2F0] rounded-2xl p-4 sm:p-6 shadow-[0_1px_3px_rgba(46,11,92,0.05)]">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
                 <div>
-                  <h3 className="text-base font-black text-slate-900">Evolução: Receitas vs Despesas</h3>
-                  <p className="text-xs text-slate-500 font-medium">Comparativo mensal dos últimos 6 meses</p>
+                  <h3 className="text-base font-bold text-[#1E1B2E]">Evolução: Receitas vs Despesas</h3>
+                  <p className="text-xs text-[#6B6782] font-medium">Comparativo mensal dos últimos 6 meses</p>
                 </div>
                 <div className="flex items-center gap-3 text-xs font-semibold">
                   <span className="flex items-center gap-1.5 text-emerald-700">
@@ -957,9 +961,9 @@ export default function ReportsPage() {
               </div>
 
               {/* Tabela Comparativa com Rolagem Suave */}
-              <div className="overflow-x-auto rounded-xl border border-slate-100">
+              <div className="overflow-x-auto rounded-xl border border-[#EFEBF7]">
                 <table className="w-full text-left text-xs sm:text-sm">
-                  <thead className="bg-slate-50 text-[10px] uppercase font-bold text-slate-600 border-b border-slate-200">
+                  <thead className="bg-[#FAF9FC] text-[10px] uppercase font-bold text-[#6B6782] border-b border-[#EFEBF7]">
                     <tr>
                       <th className="py-2.5 px-3">Mês</th>
                       <th className="py-2.5 px-3 text-right">Receitas</th>
@@ -968,7 +972,7 @@ export default function ReportsPage() {
                       <th className="py-2.5 px-3 text-center">Status</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-[#EFEBF7]">
                     {historyMonths.map((m) => {
                       const isPos = m.balance >= 0;
                       const isCurrent = m.key === selectedMonth;
@@ -977,12 +981,12 @@ export default function ReportsPage() {
                           key={m.key} 
                           onClick={() => setSelectedMonth(m.key)}
                           className={`cursor-pointer transition-colors ${
-                            isCurrent ? 'bg-sky-50/80 font-bold' : 'hover:bg-slate-50'
+                            isCurrent ? 'bg-[#F5F0FF] font-bold' : 'hover:bg-[#FAF8FF]'
                           }`}
                         >
-                          <td className="py-2.5 px-3 font-bold text-slate-900 whitespace-nowrap">
+                          <td className="py-2.5 px-3 font-bold text-[#1E1B2E] whitespace-nowrap">
                             <span className="flex items-center gap-1.5">
-                              {isCurrent && <span className="w-1.5 h-1.5 rounded-full bg-sky-600 shrink-0" />}
+                              {isCurrent && <span className="w-1.5 h-1.5 rounded-full bg-[#6B21A8] shrink-0" />}
                               {m.label}
                             </span>
                           </td>
@@ -1241,19 +1245,19 @@ export default function ReportsPage() {
 
       {/* MODAL: Visualização Prévia e Emissão Oficial de Impressão (Mobile-First) */}
       {isPrintModalOpen && (
-        <div className="fixed inset-0 z-[120] bg-slate-900/80 backdrop-blur-sm flex items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200">
-          <div className="bg-white w-full h-full sm:h-auto sm:max-h-[92vh] sm:rounded-3xl sm:max-w-4xl shadow-2xl flex flex-col overflow-hidden border border-slate-200">
+        <div className="fixed inset-0 z-[120] bg-[#1E1B2E]/80 backdrop-blur-sm flex items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200">
+          <div className="bg-white w-full h-full sm:h-auto sm:max-h-[92vh] sm:rounded-3xl sm:max-w-4xl shadow-2xl flex flex-col overflow-hidden border border-[#E6E2F0]">
             {/* Header de Ações com Botões Grandes no Celular */}
-            <div className="p-3.5 sm:p-5 border-b border-slate-200 bg-slate-50/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+            <div className="p-3.5 sm:p-5 border-b border-[#EFEBF7] bg-[#FAF9FC] flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <div className="w-9 h-9 rounded-xl bg-sky-100 border border-sky-200 text-sky-700 flex items-center justify-center shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-[#6B21A8] text-white flex items-center justify-center shrink-0">
                     <Printer size={18} />
                   </div>
                   <div>
-                    <h3 className="text-sm sm:text-base font-black text-slate-900">Emissão do Relatório Financeiro</h3>
-                    <p className="text-[11px] text-slate-500 font-medium">
-                      Mês: <strong className="text-slate-800 uppercase">{getMonthFormattedName()}</strong>
+                    <h3 className="text-sm sm:text-base font-bold text-[#1E1B2E]">Emissão do Relatório Financeiro</h3>
+                    <p className="text-[11px] text-[#6B6782] font-medium">
+                      Mês: <strong className="text-[#1E1B2E] uppercase">{getMonthFormattedName()}</strong>
                     </p>
                   </div>
                 </div>
@@ -1261,7 +1265,7 @@ export default function ReportsPage() {
                 <button
                   type="button"
                   onClick={() => setIsPrintModalOpen(false)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-xs rounded-xl transition-colors cursor-pointer"
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-[#D8D0E8] hover:bg-[#F5F0FF] text-[#5B21B6] font-bold text-xs rounded-lg transition-colors cursor-pointer"
                   title="Voltar ao sistema"
                 >
                   <ArrowLeft size={16} />
@@ -1274,7 +1278,7 @@ export default function ReportsPage() {
                 <button
                   type="button"
                   onClick={executeDirectPrint}
-                  className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs rounded-xl shadow-xs transition-all cursor-pointer"
+                  className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2.5 bg-[#6B21A8] hover:bg-[#581C87] text-white font-semibold text-xs rounded-lg shadow-xs transition-all cursor-pointer"
                 >
                   <Printer size={15} />
                   <span>Imprimir / PDF</span>
@@ -1283,7 +1287,7 @@ export default function ReportsPage() {
                 <button
                   type="button"
                   onClick={handleDownloadPrintHtml}
-                  className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-bold text-xs rounded-xl transition-all cursor-pointer shadow-xs"
+                  className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-white hover:bg-[#F5F0FF] border border-[#D8D0E8] text-[#5B21B6] font-semibold text-xs rounded-lg transition-all cursor-pointer"
                 >
                   <Download size={15} />
                   <span>Baixar HTML</span>
@@ -1292,7 +1296,7 @@ export default function ReportsPage() {
                 <button
                   type="button"
                   onClick={handleShareWhatsApp}
-                  className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition-all cursor-pointer shadow-xs"
+                  className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-lg transition-all cursor-pointer shadow-xs"
                 >
                   <MessageCircle size={15} />
                   <span className="hidden sm:inline">WhatsApp</span>
@@ -1301,7 +1305,7 @@ export default function ReportsPage() {
                 <button
                   type="button"
                   onClick={() => setIsPrintModalOpen(false)}
-                  className="hidden sm:flex p-2 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-200 transition-colors cursor-pointer"
+                  className="hidden sm:flex p-2 text-[#948FA8] hover:text-[#1E1B2E] rounded-lg hover:bg-[#EFEBF7] transition-colors cursor-pointer"
                   title="Fechar"
                 >
                   <X size={20} />
@@ -1310,19 +1314,19 @@ export default function ReportsPage() {
             </div>
 
             {/* Folha Oficial A4 de Prévia Formatada */}
-            <div className="flex-1 overflow-y-auto p-3 sm:p-8 bg-slate-100/70">
-              <div className="max-w-3xl mx-auto bg-white p-4 sm:p-10 rounded-2xl shadow-xs border border-slate-200/80 text-slate-800 space-y-5 text-xs font-sans">
+            <div className="flex-1 overflow-y-auto p-3 sm:p-8 bg-[#F5F4F9]">
+              <div className="max-w-3xl mx-auto bg-white p-4 sm:p-10 rounded-2xl shadow-xs border border-[#E6E2F0] text-[#1E1B2E] space-y-5 text-xs font-sans">
                 {/* Cabeçalho da Empresa */}
-                <div className="border-b-2 border-sky-600 pb-3 flex flex-col sm:flex-row justify-between items-start gap-2">
+                <div className="border-b-2 border-[#6B21A8] pb-3 flex flex-col sm:flex-row justify-between items-start gap-2">
                   <div>
-                    <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight uppercase">
+                    <h2 className="text-xl sm:text-2xl font-black text-[#1E1B2E] tracking-tight uppercase">
                       {userProfile?.whatsappSettings?.companyName || "RS Piscinas"}
                     </h2>
-                    <p className="text-[11px] sm:text-xs font-bold text-slate-500 mt-0.5">
+                    <p className="text-[11px] sm:text-xs font-bold text-[#6B6782] mt-0.5">
                       DEMONSTRATIVO FINANCEIRO CONSOLIDADO · {getMonthFormattedName().toUpperCase()}
                     </p>
                   </div>
-                  <div className="text-left sm:text-right text-[10px] sm:text-[11px] text-slate-600 space-y-0.5">
+                  <div className="text-left sm:text-right text-[10px] sm:text-[11px] text-[#6B6782] space-y-0.5">
                     <div><strong>Emissão:</strong> {new Date().toLocaleDateString('pt-BR')} às {new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</div>
                     <div><strong>Responsável:</strong> {userProfile?.name || 'Administração'} ({userProfile?.role === 'admin' ? 'Administrador' : 'Gestor'})</div>
                   </div>
@@ -1330,30 +1334,30 @@ export default function ReportsPage() {
 
                 {/* 4 Cards Resumo na Folha */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  <div className="border border-slate-200 rounded-xl p-2.5 bg-slate-50">
-                    <span className="text-[9px] font-bold uppercase text-slate-500 block">Total Recebido</span>
+                  <div className="border border-[#E6E2F0] rounded-xl p-2.5 bg-[#FAF9FC]">
+                    <span className="text-[9px] font-bold uppercase text-[#6B6782] block">Total Recebido</span>
                     <span className="text-sm sm:text-base font-black text-emerald-600 block mt-0.5">{formatCurrency(totalRevenues)}</span>
-                    <span className="text-[9px] text-slate-500">{monthPayments.length} pagamentos</span>
+                    <span className="text-[9px] text-[#6B6782]">{monthPayments.length} pagamentos</span>
                   </div>
 
-                  <div className="border border-slate-200 rounded-xl p-2.5 bg-slate-50">
-                    <span className="text-[9px] font-bold uppercase text-slate-500 block">Total Despesas</span>
+                  <div className="border border-[#E6E2F0] rounded-xl p-2.5 bg-[#FAF9FC]">
+                    <span className="text-[9px] font-bold uppercase text-[#6B6782] block">Total Despesas</span>
                     <span className="text-sm sm:text-base font-black text-rose-600 block mt-0.5">- {formatCurrency(totalMonthExpenses)}</span>
-                    <span className="text-[9px] text-slate-500">{monthExpenses.length} despesas</span>
+                    <span className="text-[9px] text-[#6B6782]">{monthExpenses.length} despesas</span>
                   </div>
 
                   <div className={`border rounded-xl p-2.5 ${isProfitable ? 'bg-emerald-50/50 border-emerald-300' : 'bg-rose-50/50 border-rose-300'}`}>
-                    <span className="text-[9px] font-bold uppercase text-slate-700 block">Saldo Líquido</span>
+                    <span className="text-[9px] font-bold uppercase text-[#1E1B2E] block">Saldo Líquido</span>
                     <span className={`text-sm sm:text-base font-black block mt-0.5 ${isProfitable ? 'text-emerald-700' : 'text-rose-700'}`}>
                       {formatCurrency(netBalance)}
                     </span>
-                    <span className="text-[9px] text-slate-600 font-bold">Margem: {profitMargin}%</span>
+                    <span className="text-[9px] text-[#6B6782] font-bold">Margem: {profitMargin}%</span>
                   </div>
 
-                  <div className="border border-slate-200 rounded-xl p-2.5 bg-slate-50">
-                    <span className="text-[9px] font-bold uppercase text-slate-500 block">Meta da Época</span>
-                    <span className="text-sm sm:text-base font-black text-sky-700 block mt-0.5">{formatCurrency(monthContractStats.contractTarget)}</span>
-                    <span className="text-[9px] text-slate-500">{monthContractStats.activeCount} clientes ativos</span>
+                  <div className="border border-[#E6E2F0] rounded-xl p-2.5 bg-[#FAF9FC]">
+                    <span className="text-[9px] font-bold uppercase text-[#6B6782] block">Meta da Época</span>
+                    <span className="text-sm sm:text-base font-black text-[#6B21A8] block mt-0.5">{formatCurrency(monthContractStats.contractTarget)}</span>
+                    <span className="text-[9px] text-[#6B6782]">{monthContractStats.activeCount} clientes ativos</span>
                   </div>
                 </div>
 
@@ -1448,11 +1452,11 @@ export default function ReportsPage() {
             </div>
 
             {/* Barra Inferior Fixa com Botão Voltar e Ações */}
-            <div className="p-3 bg-white border-t border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 shrink-0">
+            <div className="p-3 bg-white border-t border-[#EFEBF7] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setIsPrintModalOpen(false)}
-                className="flex items-center justify-center gap-1.5 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl border border-slate-300 transition-colors cursor-pointer"
+                className="flex items-center justify-center gap-1.5 px-4 py-2.5 bg-white hover:bg-[#F5F0FF] text-[#5B21B6] font-semibold text-xs rounded-lg border border-[#D8D0E8] transition-colors cursor-pointer"
               >
                 <ArrowLeft size={16} />
                 <span>Voltar ao Sistema</span>
@@ -1462,7 +1466,7 @@ export default function ReportsPage() {
                 <button
                   type="button"
                   onClick={executeDirectPrint}
-                  className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
+                  className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2.5 bg-[#6B21A8] hover:bg-[#581C87] text-white font-semibold text-xs rounded-lg shadow-xs transition-colors cursor-pointer"
                 >
                   <Printer size={15} />
                   <span>Imprimir / Salvar PDF</span>
@@ -1471,7 +1475,7 @@ export default function ReportsPage() {
                 <button
                   type="button"
                   onClick={handleDownloadPrintHtml}
-                  className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
+                  className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-white hover:bg-[#F5F0FF] text-[#5B21B6] border border-[#D8D0E8] font-semibold text-xs rounded-lg transition-colors cursor-pointer"
                 >
                   <Download size={15} />
                   <span>Baixar Arquivo</span>

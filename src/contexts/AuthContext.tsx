@@ -75,10 +75,40 @@ const AuthContext = createContext<AuthContextType>({
 
 export const useAuth = () => useContext(AuthContext);
 
+function readInitialAuthCache(): { user: User | null; profile: UserProfile | null } {
+  if (typeof window === 'undefined') return { user: null, profile: null };
+  try {
+    const cachedProfileRaw = localStorage.getItem('cachedUserProfile');
+    if (!cachedProfileRaw) return { user: null, profile: null };
+    const parsedProfile: UserProfile = JSON.parse(cachedProfileRaw);
+    if (!parsedProfile?.uid) return { user: null, profile: null };
+
+    const tokenKey = Object.keys(localStorage).find((k) => k.startsWith('sb-') && k.endsWith('-auth-token'));
+    if (!tokenKey) return { user: null, profile: null };
+    const tokenRaw = localStorage.getItem(tokenKey);
+    if (!tokenRaw) return { user: null, profile: null };
+    const parsedSession = JSON.parse(tokenRaw);
+    const cachedUser: User | null = parsedSession?.user || parsedSession?.currentSession?.user || null;
+
+    if (cachedUser && (cachedUser.id === parsedProfile.uid || cachedUser.email === parsedProfile.email)) {
+      return { user: cachedUser, profile: parsedProfile };
+    }
+  } catch {
+    // Ignore invalid cache
+  }
+  return { user: null, profile: null };
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initialCache = readInitialAuthCache();
+  const [currentUser, setCurrentUser] = useState<User | null>(initialCache.user);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(initialCache.profile);
+  const [loading, setLoading] = useState<boolean>(!(initialCache.user && initialCache.profile));
+  const userProfileRef = useRef<UserProfile | null>(initialCache.profile);
+
+  useEffect(() => {
+    userProfileRef.current = userProfile;
+  }, [userProfile]);
 
   const refreshTrigger = useRealtimeUpdates(['users'], 'id', currentUser?.id);
   useEffect(() => {
@@ -88,10 +118,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [refreshTrigger]);
 
   useEffect(() => {
-    // Check active sessions and sets the user
+    // Check active sessions and validate/refresh user profile
     supabase.auth.getSession().then(({ data: { session }, error }) => {
       if (error) console.error('Error getting session:', error.message);
-      handleUserChange(session?.user ?? null, false);
+      const hasWarmProfile = Boolean(userProfileRef.current && session?.user && userProfileRef.current.uid === session.user.id);
+      handleUserChange(session?.user ?? null, hasWarmProfile);
     }).catch(err => {
       console.error('Session fetch error:', err);
       handleUserChange(null, false);
@@ -116,8 +147,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return null;
     }
 
-    // Only activate blocking full-screen loading state on initial load when userProfile is null
-    if (!silent && !userProfile) {
+    // Only activate blocking full-screen loading state on initial load when no cached profile is ready
+    if (!silent && !userProfileRef.current) {
       setLoading(true);
     }
 

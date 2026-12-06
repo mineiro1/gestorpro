@@ -9,6 +9,7 @@ import {
   getEffectiveWhatsAppProvider, 
   resolveAdminWhatsAppSettings 
 } from '../lib/whatsapp';
+import { GenericPageSkeleton } from '../components/SkeletonLoaders';
 import { 
   MessageSquare, 
   MessageCircle, 
@@ -622,70 +623,73 @@ export default function Messages() {
   const allSelected = clients.length > 0 && selectedClients.size === clients.length;
 
   if (loading) {
-    return (
-      <div className="flex justify-center items-center h-64 text-gray-500">
-        Carregando mensagens e atendimentos...
-      </div>
-    );
+    return <GenericPageSkeleton rows={5} />;
   }
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
       {/* Header & Tabs */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-gray-200 pb-4">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-800 flex items-center gap-2">
-            <MessageSquare className="text-primary" size={26} />
-            Central de Mensagens
-          </h1>
-          <p className="text-gray-600 text-sm mt-0.5">
-            Acompanhe conversas em tempo real com status de entrega e envie comunicados em lote.
-          </p>
-        </div>
+      <div className="rs-card overflow-hidden">
+        <div className="h-1.5 bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED]" />
+        <div className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-[#6B21A8] text-white flex items-center justify-center shadow-xs shrink-0">
+              <MessageSquare size={22} />
+            </div>
+            <div>
+              <h1 className="text-xl sm:text-2xl font-bold text-[#1E1B2E] tracking-tight">
+                Central de Mensagens
+              </h1>
+              <p className="text-[#6B6782] text-sm mt-0.5">
+                Acompanhe conversas em tempo real com status de entrega e envie comunicados em lote.
+              </p>
+            </div>
+          </div>
 
-        {/* Tab Switcher & Refresh */}
-        <div className="flex items-center gap-3 self-start sm:self-auto flex-wrap">
-          <button
-            onClick={() => fetchRecipientsAndConversations(true)}
-            disabled={isRefreshing}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-medium bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 active:bg-gray-100 shadow-sm transition-all disabled:opacity-60"
-            title="Atualizar conversas e mensagens"
-          >
-            <RefreshCw size={16} className={`text-primary ${isRefreshing ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">{isRefreshing ? 'Atualizando...' : 'Atualizar'}</span>
-          </button>
-
-          <div className="flex bg-gray-100 p-1 rounded-xl shadow-inner border border-gray-200">
+          {/* Tab Switcher & Refresh */}
+          <div className="flex items-center gap-2.5 self-start sm:self-auto flex-wrap">
             <button
-              id="tab-conversations-btn"
-              onClick={() => setActiveTab('conversations')}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all ${
-                activeTab === 'conversations'
-                  ? 'bg-white text-primary shadow-sm'
-                  : 'text-gray-600 hover:text-gray-900'
-              }`}
+              onClick={() => fetchRecipientsAndConversations(true)}
+              disabled={isRefreshing}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-semibold bg-white border border-[#D8D0E8] text-[#5B21B6] hover:bg-[#F5F0FF] transition-all disabled:opacity-60"
+              title="Atualizar conversas e mensagens"
             >
-              <MessageCircle size={17} />
-              Conversas & Chat
-              {conversations.some((c) => c.unreadCount > 0) && (
-                <span className="bg-red-500 text-white text-[10px] font-bold px-1.5 py-0.2 rounded-full">
-                  {conversations.reduce((acc, curr) => acc + (curr.unreadCount || 0), 0)}
-                </span>
-              )}
+              <RefreshCw size={16} className={`text-[#6B21A8] ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">{isRefreshing ? 'Atualizando...' : 'Atualizar'}</span>
             </button>
 
-            <button
-              id="tab-broadcast-btn"
-              onClick={() => setActiveTab('broadcast')}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all ${
-                activeTab === 'broadcast'
-                  ? 'bg-white text-primary shadow-sm'
-                  : 'text-gray-600 hover:text-gray-900'
-              }`}
-            >
-              <Play size={16} />
-              Envio em Lote
-            </button>
+            <div className="flex bg-[#F5F4F9] p-1 rounded-xl border border-[#E6E2F0]">
+              <button
+                id="tab-conversations-btn"
+                onClick={() => setActiveTab('conversations')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all ${
+                  activeTab === 'conversations'
+                    ? 'bg-[#6B21A8] text-white shadow-xs'
+                    : 'text-[#6B6782] hover:text-[#1E1B2E]'
+                }`}
+              >
+                <MessageCircle size={17} />
+                Conversas & Chat
+                {conversations.some((c) => c.unreadCount > 0) && (
+                  <span className="bg-red-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full tabular-nums">
+                    {conversations.reduce((acc, curr) => acc + (curr.unreadCount || 0), 0)}
+                  </span>
+                )}
+              </button>
+
+              <button
+                id="tab-broadcast-btn"
+                onClick={() => setActiveTab('broadcast')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all ${
+                  activeTab === 'broadcast'
+                    ? 'bg-[#6B21A8] text-white shadow-xs'
+                    : 'text-[#6B6782] hover:text-[#1E1B2E]'
+                }`}
+              >
+                <Play size={16} />
+                Envio em Lote
+              </button>
+            </div>
           </div>
         </div>
       </div>

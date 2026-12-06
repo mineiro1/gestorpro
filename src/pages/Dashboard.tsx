@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { useRealtimeUpdates } from '../hooks/useRealtimeUpdates';
+import { confirmDialog, toast } from '../lib/feedbackBus';
 import { 
   Users, DollarSign, AlertCircle, CheckCircle, Clock, CreditCard, 
   MessageCircle, Eye, EyeOff, RefreshCw, Send, Calendar, TrendingUp, TrendingDown,
@@ -24,6 +25,8 @@ import { formatClientMessageTemplate } from '../lib/messageTemplates';
 import { fetchWeatherData, WeatherData } from '../lib/weatherService';
 import { evaluateClientContract, loadContractsMetadata, saveContractAdjustment, keepContractPrice, ClientContractInfo } from '../lib/contractUtils';
 import { expensesService } from '../lib/expensesService';
+import { DashboardSkeleton } from '../components/SkeletonLoaders';
+import NfseEmitPromptModal, { type NfsePromptTarget } from '../components/NfseEmitPromptModal';
 
 interface DashboardStats {
   totalClients: number;
@@ -38,6 +41,10 @@ interface DashboardStats {
   ticketMedio: number;
   taxaRecebimento: number;
   expensesThisMonth: number;
+  paidClientsThisMonth: number;
+  pendingClientsThisMonth: number;
+  delayedClientsThisMonth: number;
+  totalClientsMetaMonth: number;
 }
 
 interface UpcomingClient {
@@ -88,6 +95,10 @@ export default function Dashboard() {
     ticketMedio: 0,
     taxaRecebimento: 0,
     expensesThisMonth: 0,
+    paidClientsThisMonth: 0,
+    pendingClientsThisMonth: 0,
+    delayedClientsThisMonth: 0,
+    totalClientsMetaMonth: 0,
   });
 
   const [upcomingClients3to5, setUpcomingClients3to5] = useState<UpcomingClient[]>([]);
@@ -98,6 +109,8 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
+  const [settlingClientId, setSettlingClientId] = useState<string | null>(null);
+  const [nfsePromptTarget, setNfsePromptTarget] = useState<NfsePromptTarget | null>(null);
 
   // Privacy toggle (show/hide financial values)
   const [showValues, setShowValues] = useState<boolean>(() => {
@@ -220,7 +233,24 @@ export default function Dashboard() {
       const clientsNoVisit: any[] = [];
       const totalActiveClientsList: any[] = [];
       const clientsWhoPaidThisMonth = new Set<string>();
+      const clientsWithPaymentForRefMonth = new Set<string>();
       const delayedClientIds = new Set<string>();
+      const paidClientsRefMonthSet = new Set<string>();
+      const pendingClientsRefMonthSet = new Set<string>();
+      const delayedClientsRefMonthSet = new Set<string>();
+
+      const extractYearMonth = (dateVal: any): { year: number; month: number } | null => {
+        if (!dateVal) return null;
+        if (typeof dateVal === 'string' && dateVal.includes('-')) {
+          const parts = dateVal.split('T')[0].split('-');
+          const y = parseInt(parts[0], 10);
+          const m = parseInt(parts[1], 10);
+          if (!isNaN(y) && !isNaN(m)) return { year: y, month: m };
+        }
+        const dateObj = new Date(dateVal);
+        if (isNaN(dateObj.getTime())) return null;
+        return { year: dateObj.getFullYear(), month: dateObj.getMonth() + 1 };
+      };
 
       // 1. Fetch Payments for current month
       const paymentsSnap = await supabase
@@ -231,26 +261,21 @@ export default function Dashboard() {
       if (paymentsSnap.data) {
         paymentsSnap.data.forEach((data: any) => {
           const paymentDate = data.paid_date || data.created_at;
-          if (paymentDate) {
-            let py: number, pm: number;
-            if (typeof paymentDate === 'string' && paymentDate.includes('-')) {
-              const parts = paymentDate.split('T')[0].split('-');
-              py = parseInt(parts[0], 10);
-              pm = parseInt(parts[1], 10);
-            } else {
-              const dateObj = new Date(paymentDate);
-              py = dateObj.getFullYear();
-              pm = dateObj.getMonth() + 1;
-            }
-
-            if (pm === currentMonth && py === currentYear) {
-              receivedThisMonth += Number(data.amount || 0);
+          const paidYM = extractYearMonth(paymentDate);
+          if (paidYM && paidYM.month === currentMonth && paidYM.year === currentYear) {
+            receivedThisMonth += Number(data.amount || 0);
+            if (data.client_id) {
               clientsWhoPaidThisMonth.add(data.client_id);
             }
+          }
 
-            if (getFormattedLocalDate(paymentDate) === todayStr) {
-              receivedToday += Number(data.amount || 0);
-            }
+          const paymentDueYM = extractYearMonth(data.due_date);
+          if (paymentDueYM && paymentDueYM.month === currentMonth && paymentDueYM.year === currentYear && data.client_id) {
+            clientsWithPaymentForRefMonth.add(data.client_id);
+          }
+
+          if (paymentDate && getFormattedLocalDate(paymentDate) === todayStr) {
+            receivedToday += Number(data.amount || 0);
           }
         });
       }
@@ -321,6 +346,25 @@ export default function Dashboard() {
               pendingThisMonth += fullPrice;
             }
 
+            // Classificação exclusiva para a Meta por Quantidade de Clientes do Mês de Referência
+            const isDueInRefMonth = year === currentYear && month === currentMonth;
+            const isDueAfterRefMonth = year > currentYear || (year === currentYear && month > currentMonth);
+
+            if (data.active !== false && isDueInRefMonth) {
+              // Cliente ativo com vencimento dentro do mês de referência ainda em aberto
+              if (due.getTime() < today.getTime()) {
+                delayedClientsRefMonthSet.add(data.id);
+              } else {
+                pendingClientsRefMonthSet.add(data.id);
+              }
+            } else if (
+              (isDueAfterRefMonth || data.active === false) &&
+              (clientsWithPaymentForRefMonth.has(data.id) || clientsWhoPaidThisMonth.has(data.id))
+            ) {
+              // Cliente que já quitou a parcela do mês de referência (vencimento avançou para mês futuro ou inativou após pagar)
+              paidClientsRefMonthSet.add(data.id);
+            }
+
             // Próximos Vencimentos: clientes ativos cujo vencimento está a partir de hoje
             if (data.active !== false && diffDays >= 0) {
               const upcomingItem: UpcomingClient = {
@@ -345,6 +389,8 @@ export default function Dashboard() {
                 listNext7.push(upcomingItem);
               }
             }
+          } else if (clientsWithPaymentForRefMonth.has(data.id) || clientsWhoPaidThisMonth.has(data.id)) {
+            paidClientsRefMonthSet.add(data.id);
           }
         });
       }
@@ -486,7 +532,13 @@ export default function Dashboard() {
 
       // Calculations:
       const ticketMedio = totalClients > 0 ? (totalActiveContracts / totalClients) : 0;
-      const taxaRecebimento = totalToReceive > 0 ? Math.min(100, Math.round((receivedThisMonth / totalToReceive) * 100)) : 0;
+      const paidClientsThisMonth = paidClientsRefMonthSet.size;
+      const pendingClientsThisMonth = pendingClientsRefMonthSet.size;
+      const delayedClientsThisMonth = delayedClientsRefMonthSet.size;
+      const totalClientsMetaMonth = paidClientsThisMonth + pendingClientsThisMonth + delayedClientsThisMonth;
+      const taxaRecebimento = totalClientsMetaMonth > 0
+        ? Math.min(100, Math.round((paidClientsThisMonth / totalClientsMetaMonth) * 100))
+        : 0;
 
       setStats({
         totalClients,
@@ -501,6 +553,10 @@ export default function Dashboard() {
         ticketMedio,
         taxaRecebimento,
         expensesThisMonth,
+        paidClientsThisMonth,
+        pendingClientsThisMonth,
+        delayedClientsThisMonth,
+        totalClientsMetaMonth,
       });
 
       // 5. Previsão do Tempo & Alerta Meteorológico para Piscinas (Open-Meteo)
@@ -697,6 +753,105 @@ export default function Dashboard() {
     return `${d}/${m}/${y}`;
   };
 
+  const calculateNextDueDateDashboard = (currentDueDate: string, baseDay?: number): string => {
+    const [year, month, day] = currentDueDate.split('-').map(Number);
+    const targetDay = baseDay || day || 1;
+    let nextMonth = month + 1;
+    let nextYear = year;
+    if (nextMonth > 12) {
+      nextMonth = 1;
+      nextYear += 1;
+    }
+    const lastDayOfNextMonth = new Date(nextYear, nextMonth, 0).getDate();
+    const finalDay = Math.min(targetDay, lastDayOfNextMonth);
+    return `${nextYear}-${String(nextMonth).padStart(2, '0')}-${String(finalDay).padStart(2, '0')}`;
+  };
+
+  // Dar baixa rápida direto pelo Dashboard + disparo da pergunta de NFS-e
+  const handleQuickSettlePayment = async (client: UpcomingClient) => {
+    if (!userProfile || settlingClientId) return;
+    const totalDue = Number(client.monthlyPrice || 0) + Number(client.extraAmount || 0);
+    const ok = await confirmDialog({
+      title: 'Confirmar Baixa de Pagamento',
+      message: `Deseja dar baixa no pagamento de ${client.name} no valor de ${formatCurrency(totalDue)} (vencimento ${formatDateBR(client.dueDate)})?`,
+      confirmLabel: 'Sim, dar baixa',
+      cancelLabel: 'Cancelar',
+      tone: 'primary',
+    });
+    if (!ok) return;
+
+    setSettlingClientId(client.id);
+    try {
+      const currentDate = new Date();
+      const raw = client.rawClient || {};
+      const previousDueDate = client.dueDate || raw.due_date || null;
+
+      let refMonth = currentDate.getMonth() + 1;
+      let refYear = currentDate.getFullYear();
+      if (previousDueDate) {
+        const due = new Date(`${previousDueDate}T12:00:00`);
+        refMonth = due.getMonth() + 1;
+        refYear = due.getFullYear();
+      }
+
+      if (previousDueDate) {
+        const baseDay = raw.base_due_day || parseInt(previousDueDate.split('-')[2], 10) || 1;
+        const nextDueDate = calculateNextDueDateDashboard(previousDueDate, baseDay);
+        await supabase
+          .from('clients')
+          .update({
+            due_date: nextDueDate,
+            base_due_day: baseDay,
+            extra_amount: 0,
+            extra_reason: '',
+          })
+          .eq('id', client.id);
+      }
+
+      const currentAdminId = userProfile.role === 'admin' ? userProfile.uid : userProfile.adminId;
+      const { data: insertedPayment, error: insertError } = await supabase
+        .from('payments')
+        .insert({
+          admin_id: currentAdminId,
+          client_id: client.id,
+          amount: totalDue,
+          base_amount: client.monthlyPrice,
+          extra_amount: Number(client.extraAmount || 0),
+          extra_reason: client.extraReason || null,
+          month: currentDate.getMonth() + 1,
+          year: currentDate.getFullYear(),
+          ref_month: refMonth,
+          ref_year: refYear,
+          previous_due_date: previousDueDate,
+          status: 'pago',
+          paid_date: currentDate.toISOString().split('T')[0],
+          due_date: previousDueDate || currentDate.toISOString().split('T')[0],
+        })
+        .select('id')
+        .single();
+
+      if (insertError) throw new Error(insertError.message);
+
+      toast.success(`Pagamento de ${client.name} confirmado!`, 'Baixa Registrada');
+      fetchStats(true);
+
+      setNfsePromptTarget({
+        clientId: client.id,
+        clientName: client.name,
+        clientDocument: raw.cpf_cnpj || '',
+        paymentId: insertedPayment?.id || null,
+        amount: totalDue,
+        refMonth,
+        refYear,
+      });
+    } catch (err: any) {
+      console.error('[Dashboard QuickSettle] Erro:', err);
+      toast.error(err?.message || 'Erro ao dar baixa no pagamento.');
+    } finally {
+      setSettlingClientId(null);
+    }
+  };
+
   // Envio de lembrete preventivo (WhatsApp AstraCalls / Meta / Evolution / Web)
   const handleSendPreventiveReminder = async (client: UpcomingClient) => {
     try {
@@ -764,7 +919,11 @@ export default function Dashboard() {
           setFeedbackMessage({ text: `Lembrete preventivo enviado com sucesso para ${client.name} via AstraCalls!` });
         } catch (err: any) {
           console.error(err);
-          if (confirm(`Falha no AstraCalls (${err.message}). Deseja abrir o WhatsApp no aparelho para enviar manualmente?`)) {
+          if (await confirmDialog({
+            title: 'Envio manual pelo WhatsApp',
+            message: `Falha no AstraCalls (${err.message}). Deseja abrir o WhatsApp no aparelho para enviar manualmente?`,
+            confirmLabel: 'Abrir WhatsApp',
+          })) {
             openWhatsApp(`55${cleanPhone}`, message);
           }
         }
@@ -774,7 +933,11 @@ export default function Dashboard() {
           setFeedbackMessage({ text: `Lembrete preventivo enviado via WhatsApp Oficial Meta para ${client.name}!` });
         } catch (err: any) {
           console.error(err);
-          if (confirm(`Falha na Meta API (${err.message}). Deseja abrir o WhatsApp no aparelho para enviar manualmente?`)) {
+          if (await confirmDialog({
+            title: 'Envio manual pelo WhatsApp',
+            message: `Falha na Meta API (${err.message}). Deseja abrir o WhatsApp no aparelho para enviar manualmente?`,
+            confirmLabel: 'Abrir WhatsApp',
+          })) {
             openWhatsApp(`55${cleanPhone}`, message);
           }
         }
@@ -784,7 +947,11 @@ export default function Dashboard() {
           setFeedbackMessage({ text: `Lembrete preventivo enviado via Evolution para ${client.name}!` });
         } catch (err: any) {
           console.error(err);
-          if (confirm(`Falha na Evolution API (${err.message}). Deseja abrir o WhatsApp no aparelho para enviar manualmente?`)) {
+          if (await confirmDialog({
+            title: 'Envio manual pelo WhatsApp',
+            message: `Falha na Evolution API (${err.message}). Deseja abrir o WhatsApp no aparelho para enviar manualmente?`,
+            confirmLabel: 'Abrir WhatsApp',
+          })) {
             openWhatsApp(`55${cleanPhone}`, message);
           }
         }
@@ -1114,15 +1281,31 @@ Renivaldo`;
         if (clientError) throw clientError;
       }
 
-      // Salva histórico do benefício nos settings e localStorage
+      // Salva histórico do benefício na tabela dedicada public.client_vip_benefits (com fallback legado)
       try {
         const nowIso = new Date().toISOString();
+        const currentAdminId = userProfile?.role === 'admin' ? userProfile.uid : (userProfile?.adminId || 'default');
+        const benefitRecordId = `vip_${selectedVipClient.id}_${Date.now()}`;
         const record = {
           clientId: selectedVipClient.id,
           benefit: benefitText,
           tier: selectedVipClient.tier,
           date: nowIso
         };
+        try {
+          await supabase.from('client_vip_benefits').insert({
+            id: benefitRecordId,
+            admin_id: currentAdminId,
+            client_id: selectedVipClient.id,
+            tier: selectedVipClient.tier || null,
+            benefit: benefitText,
+            discount_applied: Boolean(
+              (vipBenefitType === 'discount_percent' || vipBenefitType === 'discount_fixed') &&
+                applyDiscountToClientFee
+            ),
+            granted_at: nowIso,
+          });
+        } catch {}
         localStorage.setItem(`vip_benefit_${selectedVipClient.id}`, JSON.stringify(record));
         await supabase.from('settings').upsert({
           id: `vip_benefit_${selectedVipClient.id}`,
@@ -1276,12 +1459,7 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
   const avgVipMonths = vipClients.length > 0 ? Math.round(vipClients.reduce((acc, c) => acc + c.monthsActive, 0) / vipClients.length) : 0;
 
   if (loading) {
-    return (
-      <div className="flex flex-col justify-center items-center h-80 space-y-4">
-        <RefreshCw size={36} className="text-sky-500 animate-spin" />
-        <p className="text-sm font-medium text-slate-400">Carregando indicadores de inteligência...</p>
-      </div>
-    );
+    return <DashboardSkeleton />;
   }
 
   return (
@@ -1308,12 +1486,12 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
 
       {/* Subscription Active Banner */}
       {userProfile?.role === 'admin' && userProfile?.subscriptionExpiresAt && !isTrial && (
-        <div className="bg-gradient-to-r from-blue-950 via-slate-900 to-blue-950 border border-sky-500/40 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between shadow-lg">
+        <div className="bg-gradient-to-r from-[#2E0B5C] via-[#3B0F73] to-[#4C1D95] border border-[#7C3AED]/40 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between shadow-md">
           <div className="flex items-center mb-4 sm:mb-0">
-            <Clock className="text-sky-400 mr-3.5 hidden sm:block shrink-0" size={26} />
+            <Clock className="text-[#C4B5FD] mr-3.5 hidden sm:block shrink-0" size={26} />
             <div>
               <h3 className="font-bold text-white text-base">Assinatura Ativa</h3>
-              <p className="text-xs sm:text-sm text-sky-200 mt-0.5">
+              <p className="text-xs sm:text-sm text-[#E9D5FF] mt-0.5">
                 Sua mensalidade vence em: <span className="font-bold text-white">{formatDateBR(userProfile.subscriptionExpiresAt.split('T')[0])}</span>
               </p>
             </div>
@@ -1322,9 +1500,9 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
             <div className="flex flex-col sm:flex-row gap-3 w-full sm:w-auto mt-4 sm:mt-0">
               <button
                 onClick={handlePay}
-                className="px-6 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold rounded-xl shadow-md transition-all flex items-center justify-center whitespace-nowrap cursor-pointer text-sm"
+                className="px-6 py-2.5 bg-white hover:bg-[#F5F0FF] text-[#2E0B5C] font-bold rounded-xl shadow-sm transition-all flex items-center justify-center whitespace-nowrap cursor-pointer text-sm"
               >
-                <CreditCard size={18} className="mr-2" />
+                <CreditCard size={18} className="mr-2 text-[#6B21A8]" />
                 Renovar Assinatura
               </button>
             </div>
@@ -1366,33 +1544,30 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
       {/* Top Header Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight flex items-center gap-2.5">
-            Dashboard
-            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-200">
-              Gestão Inteligente
-            </span>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1E1B2E] dark:text-[#F4F1FA] tracking-tight flex items-center gap-2.5 flex-wrap">
+            Bem-vindo à RS Piscinas
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            Inteligência financeira, taxa de adimplência e controle de piscinas
-            <span className="hidden md:inline text-slate-400"> · Atualizado às {lastUpdated.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>
+          <p className="text-xs sm:text-sm text-[#6B6782] dark:text-[#A89EC0] mt-1">
+            Painel Administrativo · Inteligência financeira e controle de piscinas
+            <span className="hidden md:inline text-[#948FA8] dark:text-[#83779E]"> · Atualizado às {lastUpdated.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
           {/* Privacy Eye Toggle */}
           <button 
             onClick={toggleShowValues}
-            className="flex items-center gap-2 px-3.5 py-2.5 bg-white hover:bg-slate-50 text-slate-700 hover:text-slate-900 rounded-xl shadow-sm border border-slate-200 transition-all text-xs font-semibold cursor-pointer"
+            className="flex items-center gap-2 px-3.5 py-2.5 bg-white dark:bg-[#171126] hover:bg-[#F5F0FF] dark:hover:bg-[#221938] text-[#1E1B2E] dark:text-[#F4F1FA] hover:text-[#5B21B6] dark:hover:text-[#D8B4FE] rounded-xl shadow-xs border border-[#E6E2F0] dark:border-[#2E2348] transition-all text-xs font-semibold cursor-pointer"
             title={showValues ? "Ocultar valores financeiros (Modo Privacidade)" : "Mostrar valores financeiros"}
           >
             {showValues ? (
               <>
-                <EyeOff size={16} className="text-slate-500" />
+                <EyeOff size={16} className="text-[#6B6782] dark:text-[#A89EC0]" />
                 <span className="hidden sm:inline">Ocultar Cifras</span>
               </>
             ) : (
               <>
-                <Eye size={16} className="text-sky-600" />
+                <Eye size={16} className="text-[#6B21A8] dark:text-[#C084FC]" />
                 <span className="hidden sm:inline">Exibir Cifras</span>
               </>
             )}
@@ -1402,21 +1577,94 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
           <button
             onClick={() => fetchStats(true)}
             disabled={isRefreshing}
-            className="flex items-center gap-2 px-3.5 py-2.5 bg-white hover:bg-slate-50 text-slate-700 hover:text-slate-900 rounded-xl shadow-sm border border-slate-200 transition-all text-xs font-semibold disabled:opacity-60 cursor-pointer"
+            className="flex items-center gap-2 px-3.5 py-2.5 bg-white dark:bg-[#171126] hover:bg-[#F5F0FF] dark:hover:bg-[#221938] text-[#5B21B6] dark:text-[#D8B4FE] rounded-xl shadow-xs border border-[#D8D0E8] dark:border-[#342754] transition-all text-xs font-semibold disabled:opacity-60 cursor-pointer"
             title="Atualizar dados agora"
           >
-            <RefreshCw size={16} className={`text-sky-600 ${isRefreshing ? 'animate-spin' : ''}`} />
+            <RefreshCw size={16} className={`text-[#6B21A8] dark:text-[#C084FC] ${isRefreshing ? 'animate-spin' : ''}`} />
             <span className="hidden sm:inline">{isRefreshing ? 'Atualizando...' : 'Atualizar'}</span>
           </button>
 
           {/* Direct Billing Link */}
           <button
             onClick={() => navigate('/billing')}
-            className="flex items-center gap-1.5 px-3.5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl shadow-sm transition-all text-xs font-semibold cursor-pointer"
+            className="flex items-center gap-1.5 px-4 py-2.5 bg-[#6B21A8] hover:bg-[#581C87] text-white rounded-xl shadow-xs transition-all text-xs font-semibold cursor-pointer"
           >
-            <DollarSign size={16} className="text-emerald-400" />
+            <DollarSign size={16} className="text-white" />
             <span>Financeiro</span>
           </button>
+        </div>
+      </div>
+
+      {/* Top 4 KPI Summary Strip (matching reference Dashboard layout) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div
+          onClick={() => navigate('/clients')}
+          className="rs-card rs-card-interactive p-4 sm:p-5 flex items-center gap-4 cursor-pointer"
+        >
+          <div className="w-12 h-12 rounded-full bg-[#F3E8FF] dark:bg-[#2A1D47] text-[#6B21A8] dark:text-[#D8B4FE] flex items-center justify-center shrink-0">
+            <Users size={22} />
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-[#6B6782] dark:text-[#A89EC0]">Clientes Ativos</p>
+            <p className="text-2xl font-extrabold text-[#1E1B2E] dark:text-[#F4F1FA] tracking-tight tabular-nums mt-0.5">{stats.totalClients}</p>
+            <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 mt-0.5 truncate">
+              {stats.inactiveClients} pausados / inativos
+            </p>
+          </div>
+        </div>
+
+        <div
+          onClick={() => navigate('/billing')}
+          className="rs-card rs-card-interactive p-4 sm:p-5 flex items-center gap-4 cursor-pointer"
+        >
+          <div className="w-12 h-12 rounded-full bg-[#F3E8FF] dark:bg-[#2A1D47] text-[#6B21A8] dark:text-[#D8B4FE] flex items-center justify-center shrink-0">
+            <DollarSign size={22} />
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-[#6B6782] dark:text-[#A89EC0]">Receita Recebida</p>
+            <p className="text-xl sm:text-2xl font-extrabold text-[#1E1B2E] dark:text-[#F4F1FA] tracking-tight tabular-nums mt-0.5 truncate" title={formatCurrency(stats.receivedThisMonth)}>
+              {formatCurrency(stats.receivedThisMonth)}
+            </p>
+            <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 mt-0.5 truncate tabular-nums">
+              ↑ {stats.taxaRecebimento}% da meta ({stats.paidClientsThisMonth}/{stats.totalClientsMetaMonth} clientes)
+            </p>
+          </div>
+        </div>
+
+        <div
+          onClick={() => navigate('/billing')}
+          className="rs-card rs-card-interactive p-4 sm:p-5 flex items-center gap-4 cursor-pointer"
+        >
+          <div className="w-12 h-12 rounded-full bg-[#F3E8FF] dark:bg-[#2A1D47] text-[#6B21A8] dark:text-[#D8B4FE] flex items-center justify-center shrink-0">
+            <Calendar size={22} />
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-[#6B6782] dark:text-[#A89EC0]">A Receber no Mês</p>
+            <p className="text-xl sm:text-2xl font-extrabold text-[#1E1B2E] dark:text-[#F4F1FA] tracking-tight tabular-nums mt-0.5 truncate" title={formatCurrency(stats.pendingThisMonth)}>
+              {formatCurrency(stats.pendingThisMonth)}
+            </p>
+            <p className="text-[11px] font-semibold text-[#6B21A8] dark:text-[#C084FC] mt-0.5 truncate">
+              Hoje: {formatCurrency(stats.receivedToday)}
+            </p>
+          </div>
+        </div>
+
+        <div
+          onClick={() => navigate('/billing')}
+          className="rs-card rs-card-interactive p-4 sm:p-5 flex items-center gap-4 cursor-pointer"
+        >
+          <div className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 ${stats.delayedClients > 0 ? 'bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400' : 'bg-[#F3E8FF] dark:bg-[#2A1D47] text-[#6B21A8] dark:text-[#D8B4FE]'}`}>
+            <AlertTriangle size={22} />
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-[#6B6782] dark:text-[#A89EC0]">Cobranças em Atraso</p>
+            <p className={`text-xl sm:text-2xl font-extrabold tracking-tight tabular-nums mt-0.5 truncate ${stats.delayedClients > 0 ? 'text-red-600 dark:text-red-400' : 'text-[#1E1B2E] dark:text-[#F4F1FA]'}`} title={formatCurrency(stats.delayedTotalAmount)}>
+              {formatCurrency(stats.delayedTotalAmount)}
+            </p>
+            <p className={`text-[11px] font-semibold mt-0.5 truncate ${stats.delayedClients > 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+              {stats.delayedClients > 0 ? `${stats.delayedClients} ${stats.delayedClients === 1 ? 'cliente em aberto' : 'clientes em aberto'}` : 'Zero inadimplência'}
+            </p>
+          </div>
         </div>
       </div>
 
@@ -1426,19 +1674,17 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         
         {/* 1. HERO CARD: Termômetro Financeiro e Taxa de Adimplência (8 cols on desktop) */}
-        <div className="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-2xl shadow-xl p-5 sm:p-6 text-white relative overflow-hidden">
-          {/* Subtle Ambient Glow */}
-          <div className="absolute -right-20 -top-20 w-64 h-64 bg-sky-500/10 rounded-full blur-3xl pointer-events-none" />
-          <div className="absolute -left-20 -bottom-20 w-64 h-64 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
+        <div className="lg:col-span-8 rs-card p-5 sm:p-6 text-[#1E1B2E] dark:text-[#F4F1FA] relative overflow-hidden">
+          <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED]" />
 
           {/* Header of Termômetro */}
           <div className="flex items-start justify-between mb-6 relative z-10">
             <div>
-              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-sky-400 mb-1">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#6B21A8] mb-1">
                 <Sparkles size={14} />
                 Termômetro Financeiro do Mês
               </div>
-              <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white">
+              <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-[#1E1B2E]">
                 Taxa de Recebimento & Eficiência
               </h2>
             </div>
@@ -1446,10 +1692,10 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
             <div className="text-right">
               <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold ${
                 stats.taxaRecebimento >= 80 
-                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                   : stats.taxaRecebimento >= 50
-                  ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
-                  : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                  ? 'bg-[#F3E8FF] text-[#6B21A8] border border-[#E9D5FF]'
+                  : 'bg-amber-50 text-amber-700 border border-amber-200'
               }`}>
                 {stats.taxaRecebimento >= 80 ? 'Ritmo Excelente' : stats.taxaRecebimento >= 50 ? 'Meta em Andamento' : 'Acompanhamento'}
               </span>
@@ -1460,7 +1706,7 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
           <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center relative z-10">
             
             {/* Circular Gauge Meter (md: 4 cols) */}
-            <div className="md:col-span-4 flex flex-col items-center justify-center p-3 bg-slate-950/60 rounded-2xl border border-slate-800/80">
+            <div className="md:col-span-4 flex flex-col items-center justify-center p-4 bg-[#FAF9FC] rounded-2xl border border-[#EFEBF7]">
               <div className="relative w-32 h-32 flex items-center justify-center">
                 <svg className="w-32 h-32 transform -rotate-90" viewBox="0 0 100 100">
                   {/* Background Track */}
@@ -1468,7 +1714,7 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
                     cx="50"
                     cy="50"
                     r={circleRadius}
-                    className="text-slate-800"
+                    className="text-[#E9E2F5]"
                     strokeWidth="9"
                     stroke="currentColor"
                     fill="transparent"
@@ -1488,24 +1734,27 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
                   />
                   <defs>
                     <linearGradient id="dashboardProgressGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stopColor="#38bdf8" />
-                      <stop offset="100%" stopColor="#10b981" />
+                      <stop offset="0%" stopColor="#581C87" />
+                      <stop offset="100%" stopColor="#8B5CF6" />
                     </linearGradient>
                   </defs>
                 </svg>
 
                 {/* Inner Gauge Text */}
                 <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                  <span className="text-3xl font-black text-white tracking-tight">
+                  <span className="text-3xl font-extrabold text-[#1E1B2E] tracking-tight tabular-nums">
                     {stats.taxaRecebimento}%
                   </span>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 -mt-0.5">
-                    Recebido
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#6B6782] -mt-0.5">
+                    Pagos
                   </span>
                 </div>
               </div>
 
-              <p className="text-xs text-center text-slate-400 mt-2 font-medium">
+              <p className="text-xs text-center text-[#1E1B2E] mt-2 font-bold tabular-nums">
+                {stats.paidClientsThisMonth} de {stats.totalClientsMetaMonth} clientes pagos
+              </p>
+              <p className="text-[11px] text-center text-[#6B6782] font-medium">
                 {stats.taxaRecebimento}% da meta arrecadada
               </p>
             </div>
@@ -1514,48 +1763,48 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
             <div className="md:col-span-8 space-y-4">
               
               {/* Top Banner Numbers */}
-              <div className="bg-slate-950/50 rounded-xl p-4 border border-slate-800/80">
+              <div className="bg-[#FAF9FC] rounded-xl p-4 border border-[#EFEBF7]">
                 <div className="flex items-baseline justify-between gap-2 mb-2">
-                  <span className="text-xs font-semibold text-slate-400 truncate">Progresso da Meta Mensal</span>
-                  <span className="text-xs font-bold text-emerald-400 shrink-0 text-right">
-                    {formatCurrency(stats.receivedThisMonth)} de {formatCurrency(stats.totalToReceive)}
+                  <span className="text-xs font-semibold text-[#6B6782] truncate">Progresso da Meta Mensal</span>
+                  <span className="text-xs font-bold text-[#6B21A8] shrink-0 text-right tabular-nums">
+                    {stats.paidClientsThisMonth} de {stats.totalClientsMetaMonth} clientes pagos
                   </span>
                 </div>
 
-                {/* Visual Multi-Segment Progress Bar */}
-                <div className="w-full bg-slate-800 h-3 rounded-full overflow-hidden flex">
-                  {/* Received Segment */}
+                {/* Visual Multi-Segment Progress Bar (proporcional à quantidade de clientes do mês de referência) */}
+                <div className="w-full bg-[#EFEBF7] h-3 rounded-full overflow-hidden flex">
+                  {/* Paid Clients Segment */}
                   <div 
-                    style={{ width: `${stats.taxaRecebimento}%` }}
-                    className="bg-gradient-to-r from-sky-400 to-emerald-400 h-full transition-all duration-1000 ease-out"
-                    title={`Recebido: ${formatCurrency(stats.receivedThisMonth)}`}
+                    style={{ width: `${stats.totalClientsMetaMonth > 0 ? (stats.paidClientsThisMonth / stats.totalClientsMetaMonth) * 100 : 0}%` }}
+                    className="bg-gradient-to-r from-[#581C87] to-[#8B5CF6] h-full transition-all duration-1000 ease-out"
+                    title={`Pagos no mês: ${stats.paidClientsThisMonth} ${stats.paidClientsThisMonth === 1 ? 'cliente' : 'clientes'}`}
                   />
-                  {/* Pending Segment */}
+                  {/* Pending Clients Segment (a vencer no mês de referência) */}
                   <div 
-                    style={{ width: `${stats.totalToReceive > 0 ? Math.round((stats.pendingThisMonth / stats.totalToReceive) * 100) : 0}%` }}
-                    className="bg-amber-400/80 h-full transition-all duration-1000 ease-out"
-                    title={`Pendente: ${formatCurrency(stats.pendingThisMonth)}`}
+                    style={{ width: `${stats.totalClientsMetaMonth > 0 ? (stats.pendingClientsThisMonth / stats.totalClientsMetaMonth) * 100 : 0}%` }}
+                    className="bg-[#C4B5FD] h-full transition-all duration-1000 ease-out"
+                    title={`A vencer no mês: ${stats.pendingClientsThisMonth} ${stats.pendingClientsThisMonth === 1 ? 'cliente' : 'clientes'}`}
                   />
-                  {/* Delayed Segment */}
+                  {/* Delayed Clients Segment (atrasados dentro do mês de referência) */}
                   <div 
-                    style={{ width: `${stats.totalToReceive > 0 ? Math.round((stats.delayedTotalAmount / stats.totalToReceive) * 100) : 0}%` }}
-                    className="bg-red-500/80 h-full transition-all duration-1000 ease-out"
-                    title={`Atrasado: ${formatCurrency(stats.delayedTotalAmount)}`}
+                    style={{ width: `${stats.totalClientsMetaMonth > 0 ? (stats.delayedClientsThisMonth / stats.totalClientsMetaMonth) * 100 : 0}%` }}
+                    className="bg-red-400 h-full transition-all duration-1000 ease-out"
+                    title={`Atrasados no mês: ${stats.delayedClientsThisMonth} ${stats.delayedClientsThisMonth === 1 ? 'cliente' : 'clientes'}`}
                   />
                 </div>
 
-                <div className="flex items-center justify-between text-[11px] text-slate-400 mt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B6782] mt-2 font-medium tabular-nums">
                   <span className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                    Recebido ({stats.taxaRecebimento}%)
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#6B21A8]" />
+                    Pagos ({stats.paidClientsThisMonth} • {stats.taxaRecebimento}%)
                   </span>
                   <span className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-amber-400" />
-                    Pendente
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#C4B5FD]" />
+                    A vencer ({stats.pendingClientsThisMonth})
                   </span>
                   <span className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-red-400" />
-                    Atrasados
+                    <span className="w-2.5 h-2.5 rounded-full bg-red-400" />
+                    Atrasados no mês ({stats.delayedClientsThisMonth})
                   </span>
                 </div>
               </div>
@@ -1565,13 +1814,13 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
                 {/* Linha 1: Entradas e Previsões (3 Colunas) */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   {/* Recebidos Hoje */}
-                  <div className="p-3 bg-sky-950/40 rounded-xl border border-sky-500/30 flex flex-col justify-between overflow-hidden shadow-xs">
+                  <div className="p-3 bg-[#F5F0FF] rounded-xl border border-[#E9D5FF] flex flex-col justify-between overflow-hidden">
                     <div className="flex items-center justify-between gap-1 mb-1">
-                      <span className="text-xs text-sky-400 font-bold">Recebidos Hoje</span>
-                      <span className="w-2 h-2 rounded-full bg-sky-400 shrink-0" />
+                      <span className="text-xs text-[#6B21A8] font-bold">Recebidos Hoje</span>
+                      <span className="w-2 h-2 rounded-full bg-[#7C3AED] shrink-0" />
                     </div>
                     <span 
-                      className="text-sm sm:text-base font-black text-sky-300 tracking-tight block truncate"
+                      className="text-sm sm:text-base font-extrabold text-[#2E0B5C] tracking-tight block truncate tabular-nums"
                       title={formatCurrency(stats.receivedToday)}
                     >
                       {formatCurrency(stats.receivedToday)}
@@ -1579,13 +1828,13 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
                   </div>
 
                   {/* Já Recebido no Mês */}
-                  <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800/80 flex flex-col justify-between overflow-hidden shadow-xs">
+                  <div className="p-3 bg-emerald-50/70 rounded-xl border border-emerald-200/80 flex flex-col justify-between overflow-hidden">
                     <div className="flex items-center justify-between gap-1 mb-1">
-                      <span className="text-xs text-slate-300 font-bold">Já Recebido</span>
-                      <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                      <span className="text-xs text-emerald-800 font-bold">Já Recebido</span>
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
                     </div>
                     <span 
-                      className="text-sm sm:text-base font-black text-emerald-400 tracking-tight block truncate"
+                      className="text-sm sm:text-base font-extrabold text-emerald-700 tracking-tight block truncate tabular-nums"
                       title={formatCurrency(stats.receivedThisMonth)}
                     >
                       {formatCurrency(stats.receivedThisMonth)}
@@ -1593,13 +1842,13 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
                   </div>
 
                   {/* A Receber no Mês */}
-                  <div className="p-3 bg-slate-950/60 rounded-xl border border-slate-800/80 flex flex-col justify-between overflow-hidden shadow-xs">
+                  <div className="p-3 bg-amber-50/70 rounded-xl border border-amber-200/80 flex flex-col justify-between overflow-hidden">
                     <div className="flex items-center justify-between gap-1 mb-1">
-                      <span className="text-xs text-slate-300 font-bold">A Receber no Mês</span>
-                      <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+                      <span className="text-xs text-amber-800 font-bold">A Receber no Mês</span>
+                      <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
                     </div>
                     <span 
-                      className="text-sm sm:text-base font-black text-amber-400 tracking-tight block truncate"
+                      className="text-sm sm:text-base font-extrabold text-amber-700 tracking-tight block truncate tabular-nums"
                       title={formatCurrency(stats.pendingThisMonth)}
                     >
                       {formatCurrency(stats.pendingThisMonth)}
@@ -1610,24 +1859,24 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
                 {/* Linha 2: Inadimplência e Despesas (2 Colunas Amplas) */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {/* Em Atraso */}
-                  <div className={`p-3 rounded-xl border flex flex-col justify-between overflow-hidden shadow-xs ${
+                  <div className={`p-3 rounded-xl border flex flex-col justify-between overflow-hidden ${
                     stats.delayedClients > 0
-                      ? 'bg-red-950/30 border-red-500/40'
-                      : 'bg-slate-950/60 border-slate-800/80'
+                      ? 'bg-red-50/80 border-red-200'
+                      : 'bg-[#FAF9FC] border-[#EFEBF7]'
                   }`}>
                     <div className="flex items-center justify-between gap-1 mb-1">
                       <span className={`text-xs font-bold ${
-                        stats.delayedClients > 0 ? 'text-red-400' : 'text-slate-300'
+                        stats.delayedClients > 0 ? 'text-red-700' : 'text-[#6B6782]'
                       }`}>
                         Em Atraso ({stats.delayedClients} {stats.delayedClients === 1 ? 'cliente' : 'clientes'})
                       </span>
                       <span className={`w-2 h-2 rounded-full shrink-0 ${
-                        stats.delayedClients > 0 ? 'bg-red-400 animate-pulse' : 'bg-slate-600'
+                        stats.delayedClients > 0 ? 'bg-red-500 animate-pulse' : 'bg-[#D8D0E8]'
                       }`} />
                     </div>
                     <span 
-                      className={`text-sm sm:text-base font-black tracking-tight block truncate ${
-                        stats.delayedClients > 0 ? 'text-red-400' : 'text-slate-300'
+                      className={`text-sm sm:text-base font-extrabold tracking-tight block truncate tabular-nums ${
+                        stats.delayedClients > 0 ? 'text-red-700' : 'text-[#1E1B2E]'
                       }`}
                       title={formatCurrency(stats.delayedTotalAmount)}
                     >
@@ -1638,20 +1887,20 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
                   {/* Despesas do Mês */}
                   <div 
                     onClick={() => navigate('/expenses')}
-                    className="p-3 bg-rose-950/40 hover:bg-rose-950/60 rounded-xl border border-rose-500/40 flex flex-col justify-between cursor-pointer transition-colors group overflow-hidden shadow-xs"
+                    className="p-3 bg-rose-50/70 hover:bg-rose-50 rounded-xl border border-rose-200 flex flex-col justify-between cursor-pointer transition-colors group overflow-hidden"
                     title="Clique para visualizar e gerenciar as despesas da empresa"
                   >
                     <div className="flex items-center justify-between gap-1 mb-1">
-                      <span className="text-xs text-rose-400 font-bold flex items-center gap-1.5">
+                      <span className="text-xs text-rose-700 font-bold flex items-center gap-1.5">
                         <Receipt size={14} />
                         Despesas do Mês
                       </span>
-                      <span className="text-[11px] text-rose-300/90 group-hover:text-white underline font-medium">
+                      <span className="text-[11px] text-rose-600 group-hover:text-rose-900 underline font-semibold">
                         Gerenciar &gt;
                       </span>
                     </div>
                     <span 
-                      className="text-sm sm:text-base font-black text-rose-400 tracking-tight block truncate"
+                      className="text-sm sm:text-base font-extrabold text-rose-700 tracking-tight block truncate tabular-nums"
                       title={formatCurrency(stats.expensesThisMonth)}
                     >
                       - {formatCurrency(stats.expensesThisMonth)}
@@ -1665,47 +1914,47 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
         </div>
 
         {/* 2. CARD: Ticket Médio por Piscina (4 cols on desktop) */}
-        <div className="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-2xl shadow-xl p-5 sm:p-6 text-white flex flex-col justify-between relative overflow-hidden">
-          <div className="absolute right-0 top-0 w-48 h-48 bg-emerald-500/5 rounded-full blur-2xl pointer-events-none" />
+        <div className="lg:col-span-4 bg-white border border-[#E6E2F0] rounded-2xl shadow-[0_1px_3px_rgba(46,11,92,0.05)] p-5 sm:p-6 text-[#1E1B2E] flex flex-col justify-between relative overflow-hidden">
+          <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-[#6B21A8] to-[#8B5CF6]" />
 
           <div>
             <div className="flex items-center justify-between mb-4">
-              <span className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+              <span className="text-xs font-bold uppercase tracking-wider text-[#6B21A8] flex items-center gap-1.5">
                 <TrendingUp size={15} />
                 Inteligência de Tabela
               </span>
-              <span className="p-2 bg-emerald-500/10 text-emerald-400 rounded-xl border border-emerald-500/20">
+              <span className="p-2.5 bg-[#F3E8FF] text-[#6B21A8] rounded-xl">
                 <DollarSign size={18} />
               </span>
             </div>
 
-            <p className="text-xs text-slate-400 font-medium">Ticket Médio por Piscina</p>
+            <p className="text-xs text-[#6B6782] font-medium">Ticket Médio por Piscina</p>
             <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-3xl sm:text-4xl font-black text-white tracking-tight">
+              <span className="text-3xl sm:text-4xl font-extrabold text-[#1E1B2E] tracking-tight tabular-nums">
                 {formatCurrency(stats.ticketMedio)}
               </span>
-              <span className="text-xs font-semibold text-slate-400">/ mês</span>
+              <span className="text-xs font-semibold text-[#6B6782]">/ mês</span>
             </div>
 
-            <div className="mt-5 space-y-2.5 pt-4 border-t border-slate-800/80 text-xs">
-              <div className="flex items-center justify-between text-slate-300">
-                <span className="text-slate-400">Piscinas / Clientes Ativos</span>
-                <span className="font-bold text-white">{stats.totalClients} piscinas</span>
+            <div className="mt-5 space-y-2.5 pt-4 border-t border-[#EFEBF7] text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-[#6B6782]">Piscinas / Clientes Ativos</span>
+                <span className="font-bold text-[#1E1B2E] tabular-nums">{stats.totalClients} piscinas</span>
               </div>
-              <div className="flex items-center justify-between text-slate-300">
-                <span className="text-slate-400">Contratos Ativos Recorrentes</span>
-                <span className="font-bold text-sky-400">{formatCurrency(stats.totalActiveContracts)}</span>
+              <div className="flex items-center justify-between">
+                <span className="text-[#6B6782]">Contratos Ativos Recorrentes</span>
+                <span className="font-bold text-[#6B21A8] tabular-nums">{formatCurrency(stats.totalActiveContracts)}</span>
               </div>
-              <div className="flex items-center justify-between text-slate-300">
-                <span className="text-slate-400">Clientes Pausados / Inativos</span>
-                <span className="font-semibold text-slate-400">{stats.inactiveClients} clientes</span>
+              <div className="flex items-center justify-between">
+                <span className="text-[#6B6782]">Clientes Pausados / Inativos</span>
+                <span className="font-semibold text-[#6B6782] tabular-nums">{stats.inactiveClients} clientes</span>
               </div>
             </div>
           </div>
 
-          <div className="mt-5 pt-4 border-t border-slate-800/80 bg-slate-950/40 -mx-5 sm:-mx-6 -mb-5 sm:-mb-6 p-4 rounded-b-2xl">
-            <p className="text-[11px] leading-relaxed text-slate-400">
-              <span className="font-semibold text-slate-300">💡 Parâmetro de Reajuste:</span> Média calculada sobre as mensalidades ativas. Excelente termômetro para recalibrar novas propostas e aplicar reposição de custos químicos.
+          <div className="mt-5 pt-4 border-t border-[#EFEBF7] bg-[#FAF9FC] -mx-5 sm:-mx-6 -mb-5 sm:-mb-6 p-4 rounded-b-2xl">
+            <p className="text-[11px] leading-relaxed text-[#6B6782]">
+              <span className="font-semibold text-[#2E0B5C]">💡 Parâmetro de Reajuste:</span> Média calculada sobre as mensalidades ativas. Excelente termômetro para recalibrar novas propostas e aplicar reposição de custos químicos.
             </p>
           </div>
         </div>
@@ -1715,32 +1964,32 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
       {/* =========================================================================
           SECTION: PRÓXIMOS VENCIMENTOS DA SEMANA (3 A 5 DIAS)
           ========================================================================= */}
-      <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 sm:p-6">
+      <div className="bg-white border border-[#E6E2F0] rounded-2xl shadow-[0_1px_3px_rgba(46,11,92,0.05)] p-5 sm:p-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
           <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight flex items-center gap-2">
-                <Calendar className="text-sky-600" size={20} />
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-lg sm:text-xl font-extrabold text-[#1E1B2E] tracking-tight flex items-center gap-2">
+                <Calendar className="text-[#6B21A8]" size={20} />
                 Próximos Vencimentos da Semana
               </h2>
-              <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-sky-100 text-sky-800">
+              <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-[#F3E8FF] text-[#6B21A8]">
                 {activeUpcomingList.length} clientes
               </span>
             </div>
-            <p className="text-xs text-slate-500 mt-1">
+            <p className="text-xs text-[#6B6782] mt-1">
               Envie lembretes preventivos antes do vencimento para garantir alta taxa de recebimento
             </p>
           </div>
 
           {/* Tab selector for window filter & Lateral scroll navigation */}
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200">
+            <div className="flex items-center gap-1 p-1 bg-[#F5F4F9] rounded-xl border border-[#E6E2F0]">
               <button
                 onClick={() => setUpcomingTab('3to5')}
                 className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${
                   upcomingTab === '3to5'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-[#6B21A8] text-white shadow-xs'
+                    : 'text-[#6B6782] hover:text-[#1E1B2E]'
                 }`}
               >
                 Janela 3 a 5 dias ({upcomingClients3to5.length})
@@ -1749,8 +1998,8 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
                 onClick={() => setUpcomingTab('7days')}
                 className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${
                   upcomingTab === '7days'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-[#6B21A8] text-white shadow-xs'
+                    : 'text-[#6B6782] hover:text-[#1E1B2E]'
                 }`}
               >
                 Próximos 7 dias ({upcomingClientsNext7.length})
@@ -1759,11 +2008,11 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
 
             {/* Lateral scroll arrows */}
             {activeUpcomingList.length > 0 && (
-              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
+              <div className="flex items-center gap-1 bg-[#F5F4F9] p-1 rounded-xl border border-[#E6E2F0]">
                 <button
                   type="button"
                   onClick={() => scrollContainer(upcomingScrollRef, 'left')}
-                  className="p-1.5 rounded-lg bg-white hover:bg-slate-200 text-slate-700 shadow-xs cursor-pointer transition-colors"
+                  className="p-1.5 rounded-lg bg-white hover:bg-[#F3E8FF] text-[#5B21B6] shadow-xs cursor-pointer transition-colors"
                   title="Rolar para esquerda"
                   aria-label="Rolar para esquerda"
                 >
@@ -1772,7 +2021,7 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
                 <button
                   type="button"
                   onClick={() => scrollContainer(upcomingScrollRef, 'right')}
-                  className="p-1.5 rounded-lg bg-white hover:bg-slate-200 text-slate-700 shadow-xs cursor-pointer transition-colors"
+                  className="p-1.5 rounded-lg bg-white hover:bg-[#F3E8FF] text-[#5B21B6] shadow-xs cursor-pointer transition-colors"
                   title="Rolar para direita"
                   aria-label="Rolar para direita"
                 >
@@ -1785,15 +2034,15 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
 
         {/* List of Upcoming Clients with Horizontal Lateral Scrolling */}
         {activeUpcomingList.length === 0 ? (
-          <div className="py-10 text-center bg-slate-50 rounded-xl border border-dashed border-slate-200">
+          <div className="py-10 text-center bg-[#FAF9FC] rounded-xl border border-dashed border-[#D8D0E8]">
             <ShieldCheck size={36} className="text-emerald-500 mx-auto mb-2 opacity-80" />
-            <p className="text-sm font-bold text-slate-800">Nenhum vencimento pendente na janela selecionada</p>
-            <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+            <p className="text-sm font-bold text-[#1E1B2E]">Nenhum vencimento pendente na janela selecionada</p>
+            <p className="text-xs text-[#6B6782] mt-1 max-w-md mx-auto">
               Todos os clientes deste período já quitaram suas mensalidades ou os vencimentos estão fora do intervalo de 3 a 5 dias.
             </p>
             <button
               onClick={() => navigate('/billing')}
-              className="mt-3.5 inline-flex items-center gap-1.5 text-xs font-bold text-sky-600 hover:text-sky-700 cursor-pointer"
+              className="mt-3.5 inline-flex items-center gap-1.5 text-xs font-bold text-[#6B21A8] hover:text-[#581C87] cursor-pointer"
             >
               Ver todas as cobranças no Financeiro <ArrowRight size={14} />
             </button>
@@ -1811,15 +2060,15 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
               return (
                 <div 
                   key={client.id}
-                  className="w-[300px] sm:w-[320px] md:w-[340px] shrink-0 snap-start p-4 rounded-xl border border-slate-200 hover:border-slate-300 bg-slate-50/70 hover:bg-white transition-all shadow-xs flex flex-col justify-between"
+                  className="w-[300px] sm:w-[320px] md:w-[340px] shrink-0 snap-start p-4 rounded-xl border border-[#E6E2F0] hover:border-[#C4B5FD] bg-[#FAF9FC] hover:bg-white transition-all shadow-xs flex flex-col justify-between"
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <h4 className="font-bold text-slate-900 text-sm truncate" title={client.name}>
+                        <h4 className="font-bold text-[#1E1B2E] text-sm truncate" title={client.name}>
                           {client.name}
                         </h4>
-                        <p className="text-xs text-slate-500 mt-0.5">
+                        <p className="text-xs text-[#6B6782] mt-0.5">
                           {client.phone ? client.phone.replace(/(\d{2})(\d{2})(\d{5})(\d{4})/, '+$1 ($2) $3-$4') : 'Sem telefone'}
                         </p>
                       </div>
@@ -1832,18 +2081,18 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
                           ? 'bg-amber-100 text-amber-800 border border-amber-200'
                           : client.diffDays <= 3
                           ? 'bg-amber-50 text-amber-900 border border-amber-200'
-                          : 'bg-sky-100 text-sky-800 border border-sky-200'
+                          : 'bg-[#F3E8FF] text-[#6B21A8] border border-[#E9D5FF]'
                       }`}>
                         {client.diffDays === 0 ? 'Vence Hoje' : client.diffDays === 1 ? 'Vence Amanhã' : `Em ${client.diffDays} dias`}
                       </span>
                     </div>
 
                     {/* Due Date & Amount */}
-                    <div className="mt-3 flex items-baseline justify-between pt-2.5 border-t border-slate-200/80 text-xs">
-                      <span className="text-slate-500">
-                        Vencimento: <strong className="text-slate-700">{formatDateBR(client.dueDate)}</strong>
+                    <div className="mt-3 flex items-baseline justify-between pt-2.5 border-t border-[#EFEBF7] text-xs">
+                      <span className="text-[#6B6782]">
+                        Vencimento: <strong className="text-[#1E1B2E]">{formatDateBR(client.dueDate)}</strong>
                       </span>
-                      <span className="font-black text-slate-900 text-sm">
+                      <span className="font-extrabold text-[#1E1B2E] text-sm tabular-nums">
                         {formatCurrency(totalDue)}
                       </span>
                     </div>
@@ -1855,15 +2104,15 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
                     )}
                   </div>
 
-                  {/* Action Button: Enviar Lembrete Preventivo */}
-                  <div className="mt-3.5 pt-2.5 border-t border-slate-200/60 flex items-center justify-between gap-2">
+                  {/* Action Buttons: Enviar Lembrete Preventivo + Dar Baixa */}
+                  <div className="mt-3.5 pt-2.5 border-t border-[#EFEBF7] flex items-center justify-between gap-2">
                     <button
                       onClick={() => handleSendPreventiveReminder(client)}
-                      disabled={isSending}
-                      className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      disabled={isSending || settlingClientId === client.id}
+                      className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
                         isSentToday
                           ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                          : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs'
+                          : 'bg-[#6B21A8] hover:bg-[#581C87] text-white shadow-xs'
                       }`}
                       title={isSentToday ? "Lembrete já disparado hoje. Clique para reenviar se desejar." : "Enviar lembrete amigável antes do vencimento"}
                     >
@@ -1875,19 +2124,33 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
                       ) : isSentToday ? (
                         <>
                           <Check size={14} className="text-emerald-700" />
-                          <span>Lembrete Enviado</span>
+                          <span>Enviado</span>
                         </>
                       ) : (
                         <>
                           <Send size={13} />
-                          <span>Enviar Lembrete</span>
+                          <span>Lembrete</span>
                         </>
                       )}
                     </button>
 
                     <button
+                      onClick={() => handleQuickSettlePayment(client)}
+                      disabled={settlingClientId === client.id}
+                      className="py-2 px-3 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      title="Dar baixa no pagamento e gerar NFS-e"
+                    >
+                      {settlingClientId === client.id ? (
+                        <RefreshCw size={13} className="animate-spin" />
+                      ) : (
+                        <DollarSign size={13} />
+                      )}
+                      <span>Dar Baixa</span>
+                    </button>
+
+                    <button
                       onClick={() => navigate('/billing')}
-                      className="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-200/60 rounded-lg transition-colors cursor-pointer"
+                      className="p-2 text-[#6B6782] hover:text-[#6B21A8] hover:bg-[#F3E8FF] rounded-lg transition-colors cursor-pointer"
                       title="Ver histórico no financeiro"
                     >
                       <ArrowRight size={15} />
@@ -1900,11 +2163,11 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
         )}
 
         {/* Footer CTA */}
-        <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+        <div className="mt-4 pt-3 border-t border-[#EFEBF7] flex items-center justify-between text-xs text-[#6B6782]">
           <span>O lembrete preventivo utiliza o modelo configurado em Configurações de WhatsApp.</span>
           <button
             onClick={() => navigate('/billing')}
-            className="font-bold text-sky-600 hover:text-sky-700 hover:underline flex items-center gap-1 cursor-pointer"
+            className="font-bold text-[#6B21A8] hover:text-[#581C87] hover:underline flex items-center gap-1 cursor-pointer"
           >
             Abrir Painel Financeiro Completo <ArrowRight size={13} />
           </button>
@@ -2000,22 +2263,22 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
       {/* =========================================================================
           INTEGRAÇÃO COM PREVISÃO DO TEMPO & ALERTA DE TEMPESTADES PARA PISCINAS
           ========================================================================= */}
-      <div className="bg-white border border-slate-200/90 rounded-2xl shadow-xs p-5 sm:p-6 overflow-hidden relative">
+      <div className="bg-white border border-[#E6E2F0] rounded-2xl shadow-[0_1px_3px_rgba(46,11,92,0.05)] p-5 sm:p-6 overflow-hidden relative">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
           <div className="flex items-center gap-3">
-            <div className={`p-2.5 rounded-xl shrink-0 ${weatherData?.hasStormAlert ? 'bg-amber-100 text-amber-700' : 'bg-sky-100 text-sky-700'}`}>
+            <div className={`p-2.5 rounded-xl shrink-0 ${weatherData?.hasStormAlert ? 'bg-amber-100 text-amber-700' : 'bg-[#F3E8FF] text-[#6B21A8]'}`}>
               {weatherData?.hasStormAlert ? <AlertTriangle size={24} /> : <CloudSun size={24} />}
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-lg font-bold text-slate-900 tracking-tight">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-lg font-bold text-[#1E1B2E] tracking-tight">
                   Previsão do Tempo & Alerta Meteorológico
                 </h3>
-                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#F5F4F9] text-[#5B21B6] border border-[#E6E2F0]">
                   {weatherData?.city || 'Campo Grande / MS'}
                 </span>
               </div>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-[#6B6782] mt-0.5">
                 Inteligência climática com Open-Meteo para planejamento de rotas e dosagem preventiva de químicos
               </p>
             </div>
@@ -2025,10 +2288,10 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
             <button
               onClick={handleRefreshWeather}
               disabled={weatherLoading}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-all cursor-pointer disabled:opacity-60"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D8D0E8] bg-white hover:bg-[#F5F0FF] text-[#5B21B6] text-xs font-semibold transition-all cursor-pointer disabled:opacity-60"
               title="Atualizar dados meteorológicos"
             >
-              <RefreshCw size={13} className={`text-sky-600 ${weatherLoading ? 'animate-spin' : ''}`} />
+              <RefreshCw size={13} className={`text-[#6B21A8] ${weatherLoading ? 'animate-spin' : ''}`} />
               <span>{weatherLoading ? 'Atualizando...' : 'Atualizar Clima'}</span>
             </button>
           </div>
@@ -2061,24 +2324,24 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
             {/* Current Conditions Bar + 5-Day Forecast Grid */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
               {/* Today Current Card */}
-              <div className="lg:col-span-4 p-4 rounded-xl bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-white flex items-center justify-between shadow-xs">
+              <div className="lg:col-span-4 p-4 rounded-xl bg-gradient-to-br from-[#2E0B5C] via-[#4C1D95] to-[#6B21A8] text-white flex items-center justify-between shadow-sm">
                 <div>
-                  <span className="text-xs text-slate-400 font-medium block">Agora em {weatherData.city}</span>
+                  <span className="text-xs text-[#DDD6FE] font-medium block">Agora em {weatherData.city}</span>
                   <div className="flex items-baseline gap-2 mt-1">
-                    <span className="text-3xl font-black tracking-tight">{weatherData.currentTemp}°C</span>
-                    <span className="text-xs text-sky-300 font-semibold">{weatherData.condition.label}</span>
+                    <span className="text-3xl font-extrabold tracking-tight tabular-nums">{weatherData.currentTemp}°C</span>
+                    <span className="text-xs text-[#E9D5FF] font-semibold">{weatherData.condition.label}</span>
                   </div>
-                  <div className="flex items-center gap-3 mt-2 text-[11px] text-slate-300">
+                  <div className="flex items-center gap-3 mt-2 text-[11px] text-[#EDE9FE]">
                     <span className="flex items-center gap-1">
-                      <Droplets size={12} className="text-sky-400" /> {weatherData.humidity}% umidade
+                      <Droplets size={12} className="text-[#C4B5FD]" /> {weatherData.humidity}% umidade
                     </span>
                     <span className="flex items-center gap-1">
-                      <Wind size={12} className="text-teal-400" /> {weatherData.windSpeed} km/h
+                      <Wind size={12} className="text-[#C4B5FD]" /> {weatherData.windSpeed} km/h
                     </span>
                   </div>
                 </div>
 
-                <div className="p-3 bg-white/10 rounded-xl text-amber-400">
+                <div className="p-3 bg-white/12 rounded-xl text-amber-300">
                   {weatherData.condition.icon === 'sun' && <Sun size={32} />}
                   {weatherData.condition.icon === 'cloud-sun' && <CloudSun size={32} />}
                   {weatherData.condition.icon === 'cloud-rain' && <CloudRain size={32} />}
@@ -2096,22 +2359,22 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
                       day.isStormOrHeavyRain 
                         ? 'bg-amber-50/80 border-amber-300 text-amber-950 font-medium' 
                         : idx === 0 
-                        ? 'bg-sky-50/80 border-sky-300 text-slate-800'
-                        : 'bg-slate-50 border-slate-200/80 text-slate-700'
+                        ? 'bg-[#F5F0FF] border-[#D8B4FE] text-[#2E0B5C]'
+                        : 'bg-[#FAF9FC] border-[#EFEBF7] text-[#1E1B2E]'
                     }`}
                   >
                     <span className="text-xs font-bold block">{idx === 0 ? 'Hoje' : day.weekday}</span>
                     <div className="my-1.5 flex justify-center">
                       {day.condition.icon === 'sun' && <Sun size={20} className="text-amber-500" />}
-                      {day.condition.icon === 'cloud-sun' && <CloudSun size={20} className="text-sky-500" />}
-                      {day.condition.icon === 'cloud-rain' && <CloudRain size={20} className="text-blue-500" />}
-                      {day.condition.icon === 'cloud-lightning' && <CloudLightning size={20} className="text-purple-600" />}
-                      {(!['sun', 'cloud-sun', 'cloud-rain', 'cloud-lightning'].includes(day.condition.icon)) && <CloudSun size={20} className="text-slate-500" />}
+                      {day.condition.icon === 'cloud-sun' && <CloudSun size={20} className="text-[#7C3AED]" />}
+                      {day.condition.icon === 'cloud-rain' && <CloudRain size={20} className="text-[#6B21A8]" />}
+                      {day.condition.icon === 'cloud-lightning' && <CloudLightning size={20} className="text-purple-700" />}
+                      {(!['sun', 'cloud-sun', 'cloud-rain', 'cloud-lightning'].includes(day.condition.icon)) && <CloudSun size={20} className="text-[#6B6782]" />}
                     </div>
-                    <div className="text-[11px] font-bold text-slate-800">
-                      {day.tempMax}° / <span className="text-slate-400 font-normal">{day.tempMin}°</span>
+                    <div className="text-[11px] font-bold text-[#1E1B2E] tabular-nums">
+                      {day.tempMax}° / <span className="text-[#6B6782] font-normal">{day.tempMin}°</span>
                     </div>
-                    <div className="mt-1 flex items-center justify-center gap-0.5 text-[10px] text-blue-600 font-semibold">
+                    <div className="mt-1 flex items-center justify-center gap-0.5 text-[10px] text-[#6B21A8] font-semibold">
                       <Droplets size={9} />
                       <span>{day.rainProbability}%</span>
                     </div>
@@ -2121,13 +2384,13 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
             </div>
 
             {/* Practical Pool Treatment Tip */}
-            <div className="p-3 rounded-xl bg-sky-50/70 border border-sky-200 text-xs text-sky-950 flex items-center gap-2">
-              <span className="font-bold text-sky-800 shrink-0">💧 Dica Técnica do Dia:</span>
-              <span className="text-sky-900">{weatherData.poolAdvice}</span>
+            <div className="p-3 rounded-xl bg-[#F5F0FF] border border-[#E9D5FF] text-xs text-[#2E0B5C] flex items-center gap-2">
+              <span className="font-bold text-[#6B21A8] shrink-0">💧 Dica Técnica do Dia:</span>
+              <span className="text-[#3B1D6E]">{weatherData.poolAdvice}</span>
             </div>
           </div>
         ) : (
-          <div className="py-6 text-center text-slate-400 text-xs">
+          <div className="py-6 text-center text-[#6B6782] text-xs">
             {weatherLoading ? 'Carregando dados meteorológicos via satélite...' : 'Previsão do tempo indisponível no momento.'}
           </div>
         )}
@@ -2466,19 +2729,19 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
           </div>
 
           <div className="p-3 bg-white rounded-xl border border-amber-200/70 shadow-xs">
-            <span className="text-[11px] font-medium text-slate-500 block">Índice de Pontualidade</span>
-            <span className="text-lg font-black text-sky-600 tracking-tight mt-0.5 block">
+            <span className="text-[11px] font-medium text-[#6B6782] block">Índice de Pontualidade</span>
+            <span className="text-lg font-extrabold text-[#6B21A8] tracking-tight mt-0.5 block">
               100%
             </span>
-            <span className="text-[10px] text-slate-400">Sem faturas em atraso</span>
+            <span className="text-[10px] text-[#948FA8]">Sem faturas em atraso</span>
           </div>
 
           <div className="p-3 bg-white rounded-xl border border-amber-200/70 shadow-xs">
-            <span className="text-[11px] font-medium text-slate-500 block">Top Tier Diamante</span>
-            <span className="text-lg font-black text-cyan-700 tracking-tight mt-0.5 block">
+            <span className="text-[11px] font-medium text-[#6B6782] block">Top Tier Diamante</span>
+            <span className="text-lg font-extrabold text-[#581C87] tracking-tight mt-0.5 block">
               {diamondVips.length} clientes
             </span>
-            <span className="text-[10px] text-slate-400">Fidelidade máxima (&gt;18 meses)</span>
+            <span className="text-[10px] text-[#948FA8]">Fidelidade máxima (&gt;18 meses)</span>
           </div>
         </div>
 
@@ -2498,10 +2761,10 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
                     key={client.id}
                     className={`w-[310px] sm:w-[330px] md:w-[350px] shrink-0 snap-start p-4 rounded-xl border transition-all shadow-xs flex flex-col justify-between ${
                     isDiamond
-                      ? 'bg-gradient-to-br from-white via-cyan-50/20 to-cyan-50/50 border-cyan-200 hover:border-cyan-400'
+                      ? 'bg-gradient-to-br from-white via-[#F5F0FF]/40 to-[#F3E8FF]/60 border-[#D8B4FE] hover:border-[#7C3AED]'
                       : isGold
                       ? 'bg-gradient-to-br from-white via-amber-50/20 to-amber-50/40 border-amber-200 hover:border-amber-400'
-                      : 'bg-white border-slate-200 hover:border-slate-300'
+                      : 'bg-white border-[#E6E2F0] hover:border-[#C4B5FD]'
                   }`}
                 >
                   <div>
@@ -2509,60 +2772,60 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 mb-1">
-                          <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-slate-900 text-white">
+                          <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-[#2E0B5C] text-white">
                             #{index + 1}
                           </span>
                           <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border flex items-center gap-1 ${client.tierBadgeColor}`}>
-                            {isDiamond && <Gem size={11} className="text-cyan-600" />}
+                            {isDiamond && <Gem size={11} className="text-[#6B21A8]" />}
                             {isGold && <Crown size={11} className="text-amber-600" />}
                             {client.tierLabel}
                           </span>
                         </div>
-                        <h4 className="font-bold text-slate-900 text-sm truncate" title={client.name}>
+                        <h4 className="font-bold text-[#1E1B2E] text-sm truncate" title={client.name}>
                           {client.name}
                         </h4>
-                        <p className="text-xs text-slate-500 mt-0.5">
+                        <p className="text-xs text-[#6B6782] mt-0.5">
                           {client.phone ? client.phone.replace(/(\d{2})(\d{2})(\d{5})(\d{4})/, '+$1 ($2) $3-$4') : 'Sem telefone'}
                         </p>
                       </div>
 
                       {/* VIP Score Circle */}
                       <div className="text-right shrink-0">
-                        <span className="text-[10px] font-bold text-slate-400 block uppercase">Score VIP</span>
-                        <span className="font-black text-amber-600 text-base">
-                          {client.vipScore}<span className="text-xs font-normal text-slate-400">/100</span>
+                        <span className="text-[10px] font-bold text-[#948FA8] block uppercase">Score VIP</span>
+                        <span className="font-extrabold text-amber-600 text-base tabular-nums">
+                          {client.vipScore}<span className="text-xs font-normal text-[#948FA8]">/100</span>
                         </span>
                       </div>
                     </div>
 
                     {/* Longevity & Punctuality Details */}
-                    <div className="mt-3.5 pt-2.5 border-t border-slate-100 space-y-1.5 text-xs">
-                      <div className="flex justify-between items-center text-slate-600">
-                        <span className="flex items-center gap-1 text-slate-500">
-                          <Clock size={12} className="text-slate-400" /> Tempo de Parceria:
+                    <div className="mt-3.5 pt-2.5 border-t border-[#EFEBF7] space-y-1.5 text-xs">
+                      <div className="flex justify-between items-center text-[#6B6782]">
+                        <span className="flex items-center gap-1">
+                          <Clock size={12} className="text-[#948FA8]" /> Tempo de Parceria:
                         </span>
-                        <strong className="text-slate-900 font-bold">
+                        <strong className="text-[#1E1B2E] font-bold">
                           {client.monthsActive} meses {client.yearsActive > 0 ? `(${client.yearsActive} ano${client.yearsActive > 1 ? 's' : ''})` : ''}
                         </strong>
                       </div>
 
-                      <div className="flex justify-between items-center text-slate-600">
-                        <span className="flex items-center gap-1 text-slate-500">
+                      <div className="flex justify-between items-center text-[#6B6782]">
+                        <span className="flex items-center gap-1">
                           <ShieldCheck size={12} className="text-emerald-500" /> Pontualidade:
                         </span>
                         <span className="text-emerald-700 font-bold flex items-center gap-1">
                           <Check size={12} className="text-emerald-600" /> 100% em dia
                           {client.totalPaymentsCount > 0 && (
-                            <span className="text-[10px] font-normal text-slate-500">({client.totalPaymentsCount} pagos)</span>
+                            <span className="text-[10px] font-normal text-[#6B6782]">({client.totalPaymentsCount} pagos)</span>
                           )}
                         </span>
                       </div>
 
-                      <div className="flex justify-between items-center text-slate-600">
-                        <span className="flex items-center gap-1 text-slate-500">
+                      <div className="flex justify-between items-center text-[#6B6782]">
+                        <span className="flex items-center gap-1">
                           <DollarSign size={12} className="text-emerald-500" /> Mensalidade:
                         </span>
-                        <strong className="text-slate-900 font-extrabold">
+                        <strong className="text-[#1E1B2E] font-extrabold tabular-nums">
                           {formatCurrency(client.monthlyFee)}
                         </strong>
                       </div>
@@ -2579,15 +2842,15 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
                   </div>
 
                   {/* Action Button: Conceder Benefício & WhatsApp */}
-                  <div className="mt-4 pt-3 border-t border-slate-100 flex items-center gap-2">
+                  <div className="mt-4 pt-3 border-t border-[#EFEBF7] flex items-center gap-2">
                     <button
                       onClick={() => openVipModal(client)}
                       className={`flex-1 py-2 px-3 rounded-xl font-bold text-xs transition-all shadow-xs flex items-center justify-center gap-1.5 cursor-pointer ${
                         isDiamond
-                          ? 'bg-gradient-to-r from-cyan-600 to-sky-600 hover:from-cyan-500 hover:to-sky-500 text-white'
+                          ? 'bg-gradient-to-r from-[#581C87] to-[#7C3AED] hover:from-[#4C1D95] hover:to-[#6B21A8] text-white'
                           : isGold
                           ? 'bg-gradient-to-r from-amber-600 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-white'
-                          : 'bg-slate-900 hover:bg-slate-800 text-white'
+                          : 'bg-[#6B21A8] hover:bg-[#581C87] text-white'
                       }`}
                     >
                       <Gift size={13} />
@@ -2618,7 +2881,7 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
             </div>
           </div>
         ) : (
-          <div className="p-6 text-center text-slate-400 text-xs bg-white rounded-xl border border-slate-200">
+          <div className="p-6 text-center text-[#6B6782] text-xs bg-white rounded-xl border border-[#E6E2F0]">
             Nenhum cliente encontrado para esta categoria de filtro VIP.
           </div>
         )}
@@ -2629,44 +2892,52 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
           ========================================================================= */}
       <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 mb-2">
+        <div className="bg-white border border-[#E6E2F0] rounded-2xl p-4 shadow-[0_1px_3px_rgba(46,11,92,0.05)]">
+          <div className="flex items-center justify-between text-[#6B6782] mb-2">
             <span className="text-xs font-semibold">Total Piscinas Ativas</span>
-            <Users size={16} className="text-sky-600" />
+            <span className="w-8 h-8 rounded-full bg-[#F3E8FF] text-[#6B21A8] flex items-center justify-center">
+              <Users size={15} />
+            </span>
           </div>
-          <p className="text-2xl font-black text-slate-900 tracking-tight">{stats.totalClients}</p>
-          <p className="text-[11px] text-slate-400 mt-1">{stats.inactiveClients} inativos/pausados</p>
+          <p className="text-2xl font-extrabold text-[#1E1B2E] tracking-tight tabular-nums">{stats.totalClients}</p>
+          <p className="text-[11px] text-[#948FA8] mt-1">{stats.inactiveClients} inativos/pausados</p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 mb-2">
+        <div className="bg-white border border-[#E6E2F0] rounded-2xl p-4 shadow-[0_1px_3px_rgba(46,11,92,0.05)]">
+          <div className="flex items-center justify-between text-[#6B6782] mb-2">
             <span className="text-xs font-semibold">Previsão Total do Mês</span>
-            <DollarSign size={16} className="text-emerald-600" />
+            <span className="w-8 h-8 rounded-full bg-[#F3E8FF] text-[#6B21A8] flex items-center justify-center">
+              <DollarSign size={15} />
+            </span>
           </div>
-          <p className="text-2xl font-black text-slate-900 tracking-tight">{formatCurrency(stats.totalToReceive)}</p>
-          <p className="text-[11px] text-slate-400 mt-1">Mensalidades + Avulsos</p>
+          <p className="text-2xl font-extrabold text-[#1E1B2E] tracking-tight tabular-nums">{formatCurrency(stats.totalToReceive)}</p>
+          <p className="text-[11px] text-[#948FA8] mt-1">Mensalidades + Avulsos</p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 mb-2">
+        <div className="bg-white border border-[#E6E2F0] rounded-2xl p-4 shadow-[0_1px_3px_rgba(46,11,92,0.05)]">
+          <div className="flex items-center justify-between text-[#6B6782] mb-2">
             <span className="text-xs font-semibold">Faturas em Atraso</span>
-            <AlertTriangle size={16} className="text-red-600" />
+            <span className="w-8 h-8 rounded-full bg-red-50 text-red-600 flex items-center justify-center">
+              <AlertTriangle size={15} />
+            </span>
           </div>
-          <p className={`text-2xl font-black tracking-tight ${stats.delayedClients > 0 ? 'text-red-600' : 'text-slate-900'}`}>
+          <p className={`text-2xl font-extrabold tracking-tight tabular-nums ${stats.delayedClients > 0 ? 'text-red-600' : 'text-[#1E1B2E]'}`}>
             {stats.delayedClients}
           </p>
-          <p className="text-[11px] text-slate-400 mt-1">
+          <p className="text-[11px] text-[#948FA8] mt-1">
             {stats.delayedClients > 0 ? `${formatCurrency(stats.delayedTotalAmount)} a cobrar` : 'Zero inadimplência'}
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 mb-2">
+        <div className="bg-white border border-[#E6E2F0] rounded-2xl p-4 shadow-[0_1px_3px_rgba(46,11,92,0.05)]">
+          <div className="flex items-center justify-between text-[#6B6782] mb-2">
             <span className="text-xs font-semibold">Adimplência do Período</span>
-            <ShieldCheck size={16} className="text-sky-600" />
+            <span className="w-8 h-8 rounded-full bg-[#F3E8FF] text-[#6B21A8] flex items-center justify-center">
+              <ShieldCheck size={15} />
+            </span>
           </div>
-          <p className="text-2xl font-black text-emerald-600 tracking-tight">{stats.taxaRecebimento}%</p>
-          <p className="text-[11px] text-slate-400 mt-1">Eficiência de cobrança</p>
+          <p className="text-2xl font-extrabold text-[#6B21A8] tracking-tight tabular-nums">{stats.taxaRecebimento}%</p>
+          <p className="text-[11px] text-[#948FA8] mt-1">Eficiência de cobrança</p>
         </div>
 
       </div>
@@ -3155,6 +3426,11 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
           </div>
         </div>
       )}
+
+      <NfseEmitPromptModal
+        target={nfsePromptTarget}
+        onClose={() => setNfsePromptTarget(null)}
+      />
 
     </div>
   );
