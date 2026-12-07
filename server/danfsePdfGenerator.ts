@@ -2,7 +2,7 @@ import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
 import type { NfseFiscalConfig, NfseInvoiceRecord } from './nfseService';
 
-export const DANFSE_LOCAL_LAYOUT_MARKER = 'DANFSe-Oficial-v2';
+export const DANFSE_LOCAL_LAYOUT_MARKER = 'DANFSe-Oficial-v3';
 
 /**
  * Strips optional UTF-8 BOM / leading whitespace before "%PDF-" and verifies
@@ -41,7 +41,10 @@ export function isLegacyLocalDanfsePdf(raw: Buffer | null | undefined): boolean 
   const head = raw.subarray(0, Math.min(raw.length, 4096)).toString('latin1');
   const sample = `${head}\n${tail}`;
   if (sample.includes(DANFSE_LOCAL_LAYOUT_MARKER)) return false;
-  return sample.includes('RS Piscinas - Emissor NFS-e Nacional');
+  return (
+    sample.includes('RS Piscinas - Emissor NFS-e Nacional') ||
+    sample.includes('DANFSe-Oficial-v2')
+  );
 }
 
 function decodeXmlEntities(text: string): string {
@@ -371,10 +374,12 @@ export function generateDanfsePdfBuffer(input: GenerateDanfsePdfInput): Buffer {
   const nfseValBlock = extractBlock(infNfse, 'valores');
   const ibsCbsBlock = extractBlock(dpsBlock, 'IBSCBS') || extractBlock(infNfse, 'IBSCBS');
 
-  const isHomologacao =
-    record.environment === 'homologacao' ||
-    extractTag(dpsBlock, 'tpAmb') === '2' ||
-    extractTag(infNfse, 'ambGer') === '2';
+  // No XSD da NFS-e Padrão Nacional:
+  // - <tpAmb> (1 = Produção, 2 = Homologação/Produção Restrita) define o ambiente fiscal.
+  // - <ambGer> (1 = Prefeitura, 2 = Sistema Nacional da NFS-e) indica apenas o sistema gerador
+  //   e vale "2" inclusive em notas oficiais de PRODUÇÃO emitidas pela SEFIN Nacional.
+  const tpAmb = extractTag(dpsBlock, 'tpAmb');
+  const isHomologacao = tpAmb ? tpAmb === '2' : record.environment === 'homologacao';
 
   const numeroNfse = extractTag(infNfse, 'nNFSe') || record.numeroNfse || String(record.numeroDps);
   const numeroDfse = extractTag(infNfse, 'nDFSe') || '-';
