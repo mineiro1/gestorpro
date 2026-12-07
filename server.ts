@@ -5252,6 +5252,17 @@ await getMessaging().send({
     serverFleetTrails.set(userId, existing.slice(-150));
   };
 
+  app.get("/api/config/public", (_req, res) => {
+    const googleMapsApiKey = (
+      process.env.VITE_GOOGLE_MAPS_API_KEY ||
+      process.env.GOOGLE_MAPS_API_KEY ||
+      process.env.GOOGLE_MAPS_PLATFORM_API_KEY ||
+      ''
+    ).trim();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ googleMapsApiKey });
+  });
+
   app.post("/api/fleet/telemetry", async (req, res) => {
     try {
       const {

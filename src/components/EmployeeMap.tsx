@@ -37,7 +37,7 @@ import {
   Eye,
 } from 'lucide-react';
 
-const GOOGLE_MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
+const BUILD_GOOGLE_MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
 const GOOGLE_MAPS_ATTRIBUTION_IDS = ['gmp_mcp_codeassist_v1_aistudio'];
 const DEFAULT_CENTER = { lat: -20.4697, lng: -54.6201 }; // Campo Grande - MS
 
@@ -628,8 +628,34 @@ export default function EmployeeMap({
   const [fitTrigger, setFitTrigger] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [mapsApiKey, setMapsApiKey] = useState<string>(BUILD_GOOGLE_MAPS_API_KEY);
+  const [isLoadingMapsConfig, setIsLoadingMapsConfig] = useState<boolean>(!BUILD_GOOGLE_MAPS_API_KEY);
 
   const companyAdminId = isAdmin ? userProfile?.uid : userProfile?.adminId || userProfile?.uid;
+
+  useEffect(() => {
+    if (BUILD_GOOGLE_MAPS_API_KEY) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(getApiUrl('/api/config/public'), { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          const runtimeKey = typeof data?.googleMapsApiKey === 'string' ? data.googleMapsApiKey.trim() : '';
+          if (!cancelled && runtimeKey) {
+            setMapsApiKey(runtimeKey);
+          }
+        }
+      } catch {
+        // Ignora erro de rede; exibe aviso padrão abaixo
+      } finally {
+        if (!cancelled) setIsLoadingMapsConfig(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Relógio leve de 5s para manter os tempos relativos ("Há 12s") sempre atualizados
   useEffect(() => {
@@ -1018,14 +1044,21 @@ export default function EmployeeMap({
       )}
 
       {/* Container do Google Maps com altura explícita (CF2) */}
-      {!GOOGLE_MAPS_API_KEY ? (
+      {isLoadingMapsConfig ? (
+        <div className="h-[500px] sm:h-[560px] w-full rounded-xl border border-[#E6E2F0] dark:border-[#2E2447] bg-slate-100 dark:bg-[#130E20] flex items-center justify-center">
+          <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-white dark:bg-[#1F1733] border border-[#E6E2F0] dark:border-[#2E2447] shadow-sm text-xs font-semibold text-[#1E1B2E] dark:text-[#F4F1FA]">
+            <RefreshCw size={15} className="animate-spin text-[#6B21A8]" />
+            Carregando configuração do Google Maps...
+          </div>
+        </div>
+      ) : !mapsApiKey ? (
         <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded-xl p-6 text-center text-amber-900 dark:text-amber-200 text-sm">
-          Chave do Google Maps ainda não configurada no ambiente (`VITE_GOOGLE_MAPS_API_KEY`).
+          Chave do Google Maps ainda não configurada no servidor (`VITE_GOOGLE_MAPS_API_KEY`).
         </div>
       ) : (
         <div className="relative h-[500px] sm:h-[560px] w-full rounded-xl overflow-hidden border border-[#E6E2F0] dark:border-[#2E2447] shadow-inner bg-slate-100 dark:bg-[#130E20]">
           <APIProvider
-            apiKey={GOOGLE_MAPS_API_KEY}
+            apiKey={mapsApiKey}
             language="pt-BR"
             region="BR"
             libraries={['marker']}
