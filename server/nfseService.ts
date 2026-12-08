@@ -209,6 +209,67 @@ function getVaultEncryptionKey(): Buffer {
   return crypto.createHash('sha256').update(`nfse_vault_v1::${configuredSecret}`).digest();
 }
 
+interface SignedPdfTicketPayload {
+  adminId: string;
+  invoiceId: string;
+  download: boolean;
+  exp: number;
+}
+
+function getPdfTicketSecret(): Buffer {
+  return crypto
+    .createHash('sha256')
+    .update(Buffer.concat([getVaultEncryptionKey(), Buffer.from('::pdf_ticket_hmac_v1')]))
+    .digest();
+}
+
+function createSignedPdfTicket(payload: SignedPdfTicketPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getPdfTicketSecret())
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifySignedPdfTicket(ticket: string): SignedPdfTicketPayload | null {
+  try {
+    const parts = String(ticket || '').split('.');
+    if (parts.length !== 2) return null;
+    const [encoded, sig] = parts;
+    if (!encoded || !sig) return null;
+
+    const expectedSig = crypto
+      .createHmac('sha256', getPdfTicketSecret())
+      .update(encoded)
+      .digest();
+    const receivedSig = Buffer.from(sig, 'base64url');
+    if (receivedSig.length !== expectedSig.length) return null;
+    if (!crypto.timingSafeEqual(receivedSig, expectedSig)) return null;
+
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8')) as Partial<SignedPdfTicketPayload>;
+    if (
+      typeof parsed.adminId !== 'string' ||
+      !parsed.adminId ||
+      typeof parsed.invoiceId !== 'string' ||
+      !parsed.invoiceId ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp < Date.now()
+    ) {
+      return null;
+    }
+
+    return {
+      adminId: parsed.adminId,
+      invoiceId: parsed.invoiceId,
+      download: Boolean(parsed.download),
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function encryptVault(payload: DecryptedCertVault): EncryptedVaultEnvelope {
   const key = getVaultEncryptionKey();
   const iv = crypto.randomBytes(12);
@@ -3333,6 +3394,95 @@ export function registerNfseRoutes(app: Express, supabaseAdmin: SupabaseClient):
     } catch (err: any) {
       console.error('[NFS-e GET /pdf] Erro:', err);
       return res.status(500).json({ error: err?.message || 'Erro ao carregar PDF da NFS-e.' });
+    }
+  });
+
+  // 6b. POST Create Short-Lived Signed PDF Ticket (enables native Android/iOS browser & DownloadManager access)
+  app.post('/api/nfse/invoices/:invoiceId/pdf-ticket', async (req: Request, res: Response) => {
+    try {
+      const actor = await authenticateRequest(req, supabaseAdmin);
+      if (!actor) return res.status(401).json({ error: 'Sessão expirada ou não autenticada.' });
+
+      const { invoiceId } = req.params;
+      const ledger = await loadInvoiceLedger(supabaseAdmin, actor.adminId);
+      const record = ledger.find((inv) => inv.id === invoiceId);
+      if (!record) {
+        return res.status(404).json({ error: 'Nota fiscal não encontrada.' });
+      }
+
+      if (actor.role === 'client') {
+        const allowed = await verifyClientOwnership(actor, record.clientId, supabaseAdmin);
+        if (!allowed) {
+          return res.status(403).json({ error: 'Sem permissão para acessar esta nota fiscal.' });
+        }
+      } else if (actor.role !== 'admin' && actor.role !== 'manager') {
+        return res.status(403).json({ error: 'Sem permissão para acessar esta nota fiscal.' });
+      }
+
+      const download = Boolean(req.body?.download);
+      const safeFileName = (record.pdfFileName || `NFSe_${record.numeroNfse}.pdf`).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const ticket = createSignedPdfTicket({
+        adminId: actor.adminId,
+        invoiceId: record.id,
+        download,
+        exp: Date.now() + 5 * 60 * 1000, // 5 minutos
+      });
+
+      const relativePath = `/api/nfse/pdf-ticket/${encodeURIComponent(ticket)}/${encodeURIComponent(safeFileName)}`;
+      return res.json({
+        success: true,
+        ticket,
+        fileName: safeFileName,
+        relativePath,
+      });
+    } catch (err: any) {
+      console.error('[NFS-e POST /pdf-ticket] Erro:', err);
+      return res.status(500).json({ error: err?.message || 'Erro ao gerar link seguro do PDF.' });
+    }
+  });
+
+  // 6c. GET Stream PDF via Short-Lived Signed Ticket (no Bearer header required; HMAC + TTL enforced)
+  app.get('/api/nfse/pdf-ticket/:ticket/:fileName?', async (req: Request, res: Response) => {
+    try {
+      const payload = verifySignedPdfTicket(req.params.ticket);
+      if (!payload) {
+        res.status(403).setHeader('Content-Type', 'text/html; charset=utf-8');
+        return res.end(
+          '<!doctype html><html lang="pt-BR"><body style="font-family:sans-serif;padding:24px;text-align:center;"><h3>Link temporário expirado</h3><p>Volte ao aplicativo RS Piscinas e toque novamente em Visualizar ou Baixar PDF.</p></body></html>'
+        );
+      }
+
+      const ledger = await loadInvoiceLedger(supabaseAdmin, payload.adminId);
+      const record = ledger.find((inv) => inv.id === payload.invoiceId);
+      if (!record) {
+        return res.status(404).send('Nota fiscal não encontrada.');
+      }
+
+      const pdfBuffer = await resolveOrBuildInvoicePdf({
+        supabaseAdmin,
+        adminId: payload.adminId,
+        record,
+        ledger,
+      });
+
+      if (!pdfBuffer) {
+        return res.status(404).send('Não foi possível obter o PDF (DANFSe) desta nota fiscal.');
+      }
+
+      const isAttachment =
+        payload.download || req.query.download === '1' || req.query.download === 'true';
+      const safeFileName = (record.pdfFileName || `NFSe_${record.numeroNfse}.pdf`).replace(/[^a-zA-Z0-9._-]/g, '_');
+
+      res.status(200);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Length', String(pdfBuffer.length));
+      res.setHeader('Content-Disposition', `${isAttachment ? 'attachment' : 'inline'}; filename="${safeFileName}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.end(pdfBuffer);
+    } catch (err: any) {
+      console.error('[NFS-e GET /pdf-ticket] Erro:', err);
+      return res.status(500).send('Erro ao carregar o PDF da nota fiscal.');
     }
   });
 

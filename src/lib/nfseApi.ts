@@ -1,7 +1,15 @@
+import { Capacitor } from '@capacitor/core';
 import { supabase } from './supabase';
-import { getApiUrl } from './apiConfig';
+import { getApiUrl, PROD_API_BASE_URL } from './apiConfig';
 
 export type NfseEnvironment = 'homologacao' | 'producao';
+
+export const NFSE_PDF_PREVIEW_EVENT = 'rs-open-nfse-pdf-preview';
+
+export interface NfsePdfPreviewEventDetail {
+  invoice: Pick<NfseInvoiceRecord, 'id' | 'pdfFileName' | 'numeroNfse'>;
+  pdfBytes: Uint8Array;
+}
 
 export interface NfseCertMetadata {
   configured: boolean;
@@ -319,29 +327,160 @@ export async function fetchNfsePdfBlob(invoiceId: string, asDownload = false): P
   return new Blob([arrayBuffer], { type: 'application/pdf' });
 }
 
-export async function triggerNfsePdfDownload(invoice: Pick<NfseInvoiceRecord, 'id' | 'pdfFileName' | 'numeroNfse'>): Promise<void> {
+function isNativeOrWebViewApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (Capacitor.isNativePlatform()) return true;
+  if (window.location.protocol === 'capacitor:') return true;
+  // Detecta Android WebView embarcado (ex.: APK carregando URL remota via server.url)
+  const ua = navigator.userAgent || '';
+  if (/;\s*wv\)/i.test(ua)) return true;
+  return false;
+}
+
+function isMobileBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+}
+
+/**
+ * Solicita ao servidor um link temporário assinado via HMAC-SHA256 (válido por 5 min)
+ * para que o navegador externo / Gerenciador de Downloads do Android baixe o PDF sem precisar de cabeçalho Bearer.
+ */
+async function requestNfsePdfTicket(
+  invoiceId: string,
+  download: boolean
+): Promise<{ relativePath: string; fileName: string }> {
+  const headers = await getAuthHeaders(true);
+  const res = await fetch(
+    getApiUrl(`/api/nfse/invoices/${encodeURIComponent(invoiceId)}/pdf-ticket`),
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ download }),
+    }
+  );
+  const data = await parseApiResponse<{
+    success: boolean;
+    relativePath: string;
+    fileName: string;
+  }>(res);
+  return {
+    relativePath: data.relativePath,
+    fileName: data.fileName,
+  };
+}
+
+/**
+ * Constrói a URL externa que dispara `Bridge.launchIntent` (Intent.ACTION_VIEW) no Capacitor Android.
+ * Como o `capacitor.config.json` usa `server.url: "https://rspiscinas.app.br"`, apontar para
+ * o host alternado `https://www.rspiscinas.app.br/...` faz o Capacitor abrir o Chrome / DownloadManager
+ * do sistema sem sair do app, e o redirect 301 preserva o ticket completo.
+ */
+function buildExternalTriggerUrl(relativePath: string, forceAlternateHost: boolean): string {
+  const cleanPath = relativePath.startsWith('/') ? relativePath : `/${relativePath}`;
+  if (typeof window === 'undefined') {
+    return `${PROD_API_BASE_URL}${cleanPath}`;
+  }
+
+  const currentHost = window.location.hostname.toLowerCase();
+  if (forceAlternateHost) {
+    if (currentHost === 'rspiscinas.app.br') {
+      return `https://www.rspiscinas.app.br${cleanPath}`;
+    }
+    if (currentHost === 'www.rspiscinas.app.br') {
+      return `https://rspiscinas.app.br${cleanPath}`;
+    }
+  }
+
+  return `${window.location.origin}${cleanPath}`;
+}
+
+function navigateToExternalUrl(url: string, openInNewTab: boolean): void {
+  const link = document.createElement('a');
+  link.href = url;
+  if (openInNewTab) {
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+  }
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
+export async function openNfsePdfExternally(
+  invoice: Pick<NfseInvoiceRecord, 'id' | 'pdfFileName' | 'numeroNfse'>,
+  asDownload = false
+): Promise<void> {
+  const { relativePath } = await requestNfsePdfTicket(invoice.id, asDownload);
+  const isNative = isNativeOrWebViewApp();
+  const url = buildExternalTriggerUrl(relativePath, isNative);
+  // No app Android (Capacitor), clicar sem target="_blank" garante que BridgeWebViewClient.shouldOverrideUrlLoading
+  // intercepte o host alternado e lance o Intent.ACTION_VIEW do sistema (Chrome / Download Manager) sem perder a tela do app.
+  navigateToExternalUrl(url, !isNative);
+}
+
+export async function triggerNfsePdfDownload(
+  invoice: Pick<NfseInvoiceRecord, 'id' | 'pdfFileName' | 'numeroNfse'>
+): Promise<void> {
+  // No aplicativo Android/iOS (Capacitor/WebView) e navegadores móveis, <a href="blob:..." download> falha ou é ignorado.
+  // Usamos o link HTTPS assinado de curta duração para disparar o gerenciador de downloads nativo do aparelho.
+  if (isNativeOrWebViewApp() || isMobileBrowser()) {
+    try {
+      await openNfsePdfExternally(invoice, true);
+      return;
+    } catch (ticketErr) {
+      console.warn('[NFS-e] Fallback de download após falha no ticket assinado:', ticketErr);
+    }
+  }
+
   const blob = await fetchNfsePdfBlob(invoice.id, true);
+  const fileName = invoice.pdfFileName || `NFSe_${invoice.numeroNfse}.pdf`;
+
+  // Fallback móvel com Web Share API caso o ticket falhe
+  if (isMobileBrowser() && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      const pdfFile = new File([blob], fileName, { type: 'application/pdf' });
+      if (!navigator.canShare || navigator.canShare({ files: [pdfFile] })) {
+        await navigator.share({
+          title: `NFS-e nº ${invoice.numeroNfse}`,
+          files: [pdfFile],
+        });
+        return;
+      }
+    } catch (shareErr: any) {
+      if (shareErr?.name === 'AbortError') return;
+    }
+  }
+
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = invoice.pdfFileName || `NFSe_${invoice.numeroNfse}.pdf`;
+  link.download = fileName;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
-export async function openNfsePdfPreview(invoice: Pick<NfseInvoiceRecord, 'id' | 'pdfFileName' | 'numeroNfse'>): Promise<void> {
+export async function openNfsePdfPreview(
+  invoice: Pick<NfseInvoiceRecord, 'id' | 'pdfFileName' | 'numeroNfse'>
+): Promise<void> {
+  // Abre o visualizador de PDF integrado (canvas via pdfjs-dist), garantindo leitura instantânea e nítida
+  // tanto dentro do WebView do aplicativo Android/iOS quanto em navegadores desktop sem bloqueio de pop-up.
   const blob = await fetchNfsePdfBlob(invoice.id, false);
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.target = '_blank';
-  link.rel = 'noopener noreferrer';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 120000);
+  const buffer = await blob.arrayBuffer();
+  const pdfBytes = new Uint8Array(buffer);
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent<NfsePdfPreviewEventDetail>(NFSE_PDF_PREVIEW_EVENT, {
+        detail: { invoice, pdfBytes },
+      })
+    );
+    return;
+  }
+
+  await openNfsePdfExternally(invoice, false);
 }
 
 export async function sendLatestNfseViaWhatsapp(

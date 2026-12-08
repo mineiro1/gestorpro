@@ -6,6 +6,7 @@ import { CallProvider } from './contexts/CallContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { FeedbackProvider } from './contexts/FeedbackContext';
 import { GenericPageSkeleton } from './components/SkeletonLoaders';
+import { NfsePdfViewerHost } from './components/NfsePdfViewerModal';
 
 // Route-level code splitting: only loads the active screen instead of all 23 pages up front
 const Layout = lazy(() => import('./components/Layout'));
@@ -194,6 +195,7 @@ export default function App() {
                 </Routes>
               </Suspense>
             </Router>
+            <NfsePdfViewerHost />
           </CallProvider>
         </AuthProvider>
       </FeedbackProvider>
