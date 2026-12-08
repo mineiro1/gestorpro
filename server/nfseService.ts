@@ -917,6 +917,58 @@ function onlyDigits(value?: string | null): string {
   return String(value || '').replace(/\D/g, '');
 }
 
+const VALID_BR_FISCAL_DDDS = new Set([
+  '11', '12', '13', '14', '15', '16', '17', '18', '19',
+  '21', '22', '24', '27', '28',
+  '31', '32', '33', '34', '35', '37', '38',
+  '41', '42', '43', '44', '45', '46', '47', '48', '49',
+  '51', '53', '54', '55',
+  '61', '62', '63', '64', '65', '66', '67', '68', '69',
+  '71', '73', '74', '75', '77', '79',
+  '81', '82', '83', '84', '85', '86', '87', '88', '89',
+  '91', '92', '93', '94', '95', '96', '97', '98', '99',
+]);
+
+/**
+ * Normaliza telefone brasileiro para envio na tag <fone> da DPS/NFS-e Nacional:
+ * - Remove DDI 55 (ex.: formato AstraCalls 556781119392 -> 6781119392 -> 67981119392).
+ * - Preserva 11 dígitos quando já está com DDD + 9º dígito (ex.: 5567981119392 -> 67981119392).
+ * - Preserva 10 dígitos para telefones fixos iniciados em 2, 3, 4 ou 5 (ex.: 556733211234 -> 6733211234).
+ */
+function normalizeBrazilianFiscalPhone(raw?: string | null): string {
+  let digits = onlyDigits(raw);
+  if (!digits) return '';
+
+  // Remove zeros à esquerda de discagem (ex.: 067981119392)
+  if ((digits.length === 11 || digits.length === 12) && digits.startsWith('0')) {
+    digits = digits.slice(1);
+  }
+
+  // Remove DDI 55 quando presente (12 dígitos AstraCalls ou 13 dígitos com 9º dígito)
+  if ((digits.length === 12 || digits.length === 13) && digits.startsWith('55')) {
+    const withoutDdi = digits.slice(2);
+    if (VALID_BR_FISCAL_DDDS.has(withoutDdi.slice(0, 2))) {
+      digits = withoutDdi;
+    }
+  }
+
+  // Se ficou com 10 dígitos (DDD + 8 dígitos) e for celular (iniciado em 6-9), restaura o 9º dígito
+  if (digits.length === 10 && VALID_BR_FISCAL_DDDS.has(digits.slice(0, 2))) {
+    const ddd = digits.slice(0, 2);
+    const subscriber = digits.slice(2);
+    if (/^[6-9]/.test(subscriber)) {
+      return `${ddd}9${subscriber}`;
+    }
+    return digits;
+  }
+
+  if (digits.length === 11 && VALID_BR_FISCAL_DDDS.has(digits.slice(0, 2))) {
+    return digits;
+  }
+
+  return digits.slice(-11);
+}
+
 function formatCampoGrandeIsoNow(): string {
   // Campo Grande - MS operates on UTC-04:00 (America/Campo_Grande, no DST)
   const now = new Date();
@@ -1936,7 +1988,7 @@ export function buildSignedDpsXml(
         `</end>`;
     }
 
-    const tomaPhone = onlyDigits(tomador?.telefone).slice(-11);
+    const tomaPhone = normalizeBrazilianFiscalPhone(tomador?.telefone);
     const foneTag = tomaPhone.length >= 10 ? `<fone>${tomaPhone}</fone>` : '';
     const emailClean = (tomador?.email || '').trim();
     const emailTag =

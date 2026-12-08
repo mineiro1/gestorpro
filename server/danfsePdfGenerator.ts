@@ -2,7 +2,19 @@ import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
 import type { NfseFiscalConfig, NfseInvoiceRecord } from './nfseService';
 
-export const DANFSE_LOCAL_LAYOUT_MARKER = 'DANFSe-Oficial-v3';
+export const DANFSE_LOCAL_LAYOUT_MARKER = 'DANFSe-Oficial-v4';
+
+const VALID_BR_DDDS = new Set([
+  '11', '12', '13', '14', '15', '16', '17', '18', '19',
+  '21', '22', '24', '27', '28',
+  '31', '32', '33', '34', '35', '37', '38',
+  '41', '42', '43', '44', '45', '46', '47', '48', '49',
+  '51', '53', '54', '55',
+  '61', '62', '63', '64', '65', '66', '67', '68', '69',
+  '71', '73', '74', '75', '77', '79',
+  '81', '82', '83', '84', '85', '86', '87', '88', '89',
+  '91', '92', '93', '94', '95', '96', '97', '98', '99',
+]);
 
 /**
  * Strips optional UTF-8 BOM / leading whitespace before "%PDF-" and verifies
@@ -43,7 +55,8 @@ export function isLegacyLocalDanfsePdf(raw: Buffer | null | undefined): boolean 
   if (sample.includes(DANFSE_LOCAL_LAYOUT_MARKER)) return false;
   return (
     sample.includes('RS Piscinas - Emissor NFS-e Nacional') ||
-    sample.includes('DANFSe-Oficial-v2')
+    sample.includes('DANFSe-Oficial-v2') ||
+    sample.includes('DANFSe-Oficial-v3')
   );
 }
 
@@ -125,7 +138,41 @@ function formatCep(raw?: string | null): string {
 }
 
 function formatPhone(raw?: string | null): string {
-  const digits = String(raw || '').replace(/\D/g, '');
+  let digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '-';
+
+  let recoveredFromAstra = false;
+
+  // Caso 1: Formato DDI Brasil (55 + DDD + 8 ou 9 dígitos, ex: AstraCalls 556781119392)
+  if ((digits.length === 12 || digits.length === 13) && digits.startsWith('55')) {
+    const withoutDdi = digits.slice(2);
+    if (VALID_BR_DDDS.has(withoutDdi.slice(0, 2))) {
+      digits = withoutDdi;
+      recoveredFromAstra = true;
+    }
+  }
+
+  // Caso 2: Compatibilidade retroativa com notas já emitidas com 11 dígitos iniciando em "5"
+  // oriundas de truncamento .slice(-11) sobre número AstraCalls (ex: 556781119392 -> 56781119392)
+  if (
+    digits.length === 11 &&
+    digits.startsWith('5') &&
+    (!VALID_BR_DDDS.has(digits.slice(0, 2)) || digits[2] !== '9') &&
+    VALID_BR_DDDS.has(digits.slice(1, 3))
+  ) {
+    digits = digits.slice(1);
+    recoveredFromAstra = true;
+  }
+
+  // Restaura o 9º dígito para celulares brasileiros recuperados do padrão AstraCalls (8 dígitos iniciando em 6-9)
+  if (recoveredFromAstra && digits.length === 10) {
+    const ddd = digits.slice(0, 2);
+    const subscriber = digits.slice(2);
+    if (/^[6-9]/.test(subscriber)) {
+      digits = `${ddd}9${subscriber}`;
+    }
+  }
+
   if (digits.length === 11) {
     return digits.replace(/^(\d{2})(\d{5})(\d{4})$/, '($1) $2-$3');
   }
