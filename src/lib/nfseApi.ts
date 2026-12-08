@@ -880,3 +880,111 @@ export function formatCpfCnpjInput(raw: string): string {
     .replace(/\.(\d{3})(\d)/, '.$1/$2')
     .replace(/(\d{4})(\d)/, '$1-$2');
 }
+
+export type NfseXmlExportFormat = 'xml' | 'zip';
+export type NfseXmlExportEnvFilter = 'producao' | 'homologacao' | 'all';
+
+export interface NfseXmlExportPreviewItem {
+  id: string;
+  numeroNfse: string;
+  dataCompetencia: string;
+  issuedAt: string;
+  clientName: string;
+  clientDocument: string;
+  valor: number;
+  environment: NfseEnvironment;
+  origin: 'system' | 'adn';
+  chaveAcesso: string;
+  hasXmlCached: boolean;
+}
+
+export interface NfseXmlExportPreviewResult {
+  success: boolean;
+  startDate: string;
+  endDate: string;
+  environment: NfseXmlExportEnvFilter;
+  count: number;
+  totalAmount: number;
+  syncedNewCount: number;
+  syncWarning?: string | null;
+  invoices: NfseXmlExportPreviewItem[];
+}
+
+export async function previewNfseXmlExport(params: {
+  startDate: string;
+  endDate: string;
+  environment: NfseXmlExportEnvFilter;
+  syncBeforeExport?: boolean;
+}): Promise<NfseXmlExportPreviewResult> {
+  const headers = await getAuthHeaders(true);
+  const res = await fetch(getApiUrl('/api/nfse/export-xml/preview'), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(params),
+  });
+  return parseApiResponse<NfseXmlExportPreviewResult>(res);
+}
+
+export async function downloadNfseXmlBatch(params: {
+  startDate: string;
+  endDate: string;
+  environment: NfseXmlExportEnvFilter;
+  format: NfseXmlExportFormat;
+}): Promise<{ fileName: string; count?: number; missing?: number }> {
+  const defaultFileName = `NFSe_Contabilidade_${params.startDate}_a_${params.endDate}.${params.format}`;
+
+  // No aplicativo Android/iOS (Capacitor/WebView) e navegadores móveis, usa ticket assinado HMAC
+  // para acionar o gerenciador de downloads nativo do sistema sem depender de blob: URL.
+  if (isNativeOrWebViewApp() || isMobileBrowser()) {
+    const headers = await getAuthHeaders(true);
+    const ticketRes = await fetch(getApiUrl('/api/nfse/export-xml/ticket'), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(params),
+    });
+    const ticketData = await parseApiResponse<{
+      success: boolean;
+      relativePath: string;
+      fileName: string;
+    }>(ticketRes);
+    const isNative = isNativeOrWebViewApp();
+    const externalUrl = buildExternalTriggerUrl(ticketData.relativePath, isNative);
+    navigateToExternalUrl(externalUrl, !isNative);
+    return { fileName: ticketData.fileName || defaultFileName };
+  }
+
+  const headers = await getAuthHeaders(true);
+  const res = await fetch(getApiUrl('/api/nfse/export-xml/download'), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(params),
+  });
+
+  if (!res.ok) {
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData?.error || `Erro ao gerar arquivo XML (HTTP ${res.status}).`);
+    }
+    throw new Error(`Erro ao gerar arquivo XML (HTTP ${res.status}).`);
+  }
+
+  const countHeader = Number(res.headers.get('x-nfse-export-count') || '0') || undefined;
+  const missingHeader = Number(res.headers.get('x-nfse-export-missing') || '0') || 0;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = defaultFileName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+
+  return {
+    fileName: defaultFileName,
+    count: countHeader,
+    missing: missingHeader,
+  };
+}
+

@@ -201,12 +201,31 @@ export function getDefaultFiscalConfig(): NfseFiscalConfig {
   };
 }
 
+function deriveVaultKeyFromSecret(secret: string): Buffer {
+  return crypto.createHash('sha256').update(`nfse_vault_v1::${secret}`).digest();
+}
+
 function getVaultEncryptionKey(): Buffer {
   const configuredSecret =
     process.env.NFSE_ENCRYPTION_KEY?.trim() ||
     process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
     'rs_piscinas_ephemeral_dev_key';
-  return crypto.createHash('sha256').update(`nfse_vault_v1::${configuredSecret}`).digest();
+  return deriveVaultKeyFromSecret(configuredSecret);
+}
+
+function getCandidateVaultEncryptionKeys(): Buffer[] {
+  const secrets: string[] = [];
+  const candidates = [
+    process.env.NFSE_ENCRYPTION_KEY?.trim(),
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim(),
+    'rs_piscinas_ephemeral_dev_key',
+  ];
+  for (const c of candidates) {
+    if (c && !secrets.includes(c)) {
+      secrets.push(c);
+    }
+  }
+  return secrets.map(deriveVaultKeyFromSecret);
 }
 
 interface SignedPdfTicketPayload {
@@ -270,6 +289,554 @@ function verifySignedPdfTicket(ticket: string): SignedPdfTicketPayload | null {
   }
 }
 
+type XmlExportFormat = 'xml' | 'zip';
+type XmlExportEnvFilter = 'producao' | 'homologacao' | 'all';
+
+interface SignedXmlExportTicketPayload {
+  adminId: string;
+  startDate: string;
+  endDate: string;
+  environment: XmlExportEnvFilter;
+  format: XmlExportFormat;
+  exp: number;
+}
+
+function createSignedXmlExportTicket(payload: SignedXmlExportTicketPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getPdfTicketSecret())
+    .update(`xml_export::${encoded}`)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifySignedXmlExportTicket(ticket: string): SignedXmlExportTicketPayload | null {
+  try {
+    const parts = String(ticket || '').split('.');
+    if (parts.length !== 2) return null;
+    const [encoded, sig] = parts;
+    if (!encoded || !sig) return null;
+
+    const expectedSig = crypto
+      .createHmac('sha256', getPdfTicketSecret())
+      .update(`xml_export::${encoded}`)
+      .digest();
+    const receivedSig = Buffer.from(sig, 'base64url');
+    if (receivedSig.length !== expectedSig.length) return null;
+    if (!crypto.timingSafeEqual(receivedSig, expectedSig)) return null;
+
+    const parsed = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf-8')
+    ) as Partial<SignedXmlExportTicketPayload>;
+
+    if (
+      typeof parsed.adminId !== 'string' ||
+      !parsed.adminId ||
+      typeof parsed.startDate !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(parsed.startDate) ||
+      typeof parsed.endDate !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(parsed.endDate) ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp < Date.now()
+    ) {
+      return null;
+    }
+
+    const environment: XmlExportEnvFilter =
+      parsed.environment === 'homologacao' || parsed.environment === 'all'
+        ? parsed.environment
+        : 'producao';
+    const format: XmlExportFormat = parsed.format === 'zip' ? 'zip' : 'xml';
+
+    return {
+      adminId: parsed.adminId,
+      startDate: parsed.startDate,
+      endDate: parsed.endDate,
+      environment,
+      format,
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function resolveInvoiceDateYmd(inv: NfseInvoiceRecord): string {
+  if (typeof inv.dataCompetencia === 'string' && /^\d{4}-\d{2}-\d{2}/.test(inv.dataCompetencia)) {
+    return inv.dataCompetencia.slice(0, 10);
+  }
+  if (inv.issuedAt) {
+    const d = new Date(inv.issuedAt);
+    if (!Number.isNaN(d.getTime())) {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Campo_Grande',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(d);
+    }
+  }
+  return '';
+}
+
+function stripXmlDeclarationAndBom(xml: string): string {
+  return String(xml || '')
+    .replace(/^\uFEFF/, '')
+    .replace(/^\s*<\?xml[\s\S]*?\?>\s*/i, '')
+    .trim();
+}
+
+function buildConsolidatedNfseXml(params: {
+  xmlDocuments: Array<{ numeroNfse?: string; xml: string }>;
+  startDate: string;
+  endDate: string;
+  environment: XmlExportEnvFilter;
+  cnpjEmitente: string;
+}): Buffer {
+  const { xmlDocuments, startDate, endDate, environment, cnpjEmitente } = params;
+  const cleanedDocs = xmlDocuments
+    .map((entry) => ({
+      numeroNfse: entry.numeroNfse || '',
+      xml: stripXmlDeclarationAndBom(entry.xml),
+    }))
+    .filter((entry) => entry.xml.length > 0);
+  const generatedAt = new Date().toISOString();
+  const safeCnpj = onlyDigits(cnpjEmitente);
+
+  const lines: string[] = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    `<ListaNFSe xmlns="http://www.sped.fazenda.gov.br/nfse" quantidade="${cleanedDocs.length}" dataInicial="${startDate}" dataFinal="${endDate}" ambiente="${environment}" cnpjEmitente="${safeCnpj}" geradoEm="${generatedAt}">`,
+  ];
+
+  cleanedDocs.forEach((entry, index) => {
+    const safeLabel = String(entry.numeroNfse || index + 1).replace(/--+/g, '-');
+    lines.push(`<!-- Nota ${index + 1}/${cleanedDocs.length}: NFS-e ${safeLabel} -->`);
+    lines.push(entry.xml);
+  });
+
+  lines.push('</ListaNFSe>');
+  return Buffer.from(lines.join('\r\n'), 'utf-8');
+}
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let j = 0; j < 8; j++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function computeCrc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildSimpleZipBuffer(entries: Array<{ name: string; data: Buffer }>): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  const now = new Date();
+  const dosTime =
+    ((now.getHours() & 0x1f) << 11) |
+    ((now.getMinutes() & 0x3f) << 5) |
+    ((now.getSeconds() >> 1) & 0x1f);
+  const dosDate =
+    (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) |
+    (((now.getMonth() + 1) & 0x0f) << 5) |
+    (now.getDate() & 0x1f);
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf-8');
+    const uncompressed = entry.data;
+    const compressed = zlib.deflateRawSync(uncompressed, { level: 6 });
+    const crc = computeCrc32(uncompressed);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0); // Local file header signature
+    localHeader.writeUInt16LE(20, 4); // Version needed (2.0)
+    localHeader.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
+    localHeader.writeUInt16LE(8, 8); // Compression method: Deflate
+    localHeader.writeUInt16LE(dosTime, 10);
+    localHeader.writeUInt16LE(dosDate, 12);
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(compressed.length, 18);
+    localHeader.writeUInt32LE(uncompressed.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localParts.push(localHeader, nameBuf, compressed);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0); // Central directory signature
+    centralHeader.writeUInt16LE(20, 4); // Version made by
+    centralHeader.writeUInt16LE(20, 6); // Version needed
+    centralHeader.writeUInt16LE(0x0800, 8); // UTF-8 flag
+    centralHeader.writeUInt16LE(8, 10); // Deflate
+    centralHeader.writeUInt16LE(dosTime, 12);
+    centralHeader.writeUInt16LE(dosDate, 14);
+    centralHeader.writeUInt32LE(crc, 16);
+    centralHeader.writeUInt32LE(compressed.length, 20);
+    centralHeader.writeUInt32LE(uncompressed.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    centralParts.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + compressed.length;
+  }
+
+  const centralDir = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); // End of central directory signature
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralDir, eocd]);
+}
+
+async function fetchOfficialNfseXmlByKey(
+  env: NfseEnvironment,
+  chaveAcesso: string,
+  certBundle: ExtractedCertificateBundle
+): Promise<string> {
+  const cleanKey = String(chaveAcesso || '').replace(/\D/g, '');
+  if (cleanKey.length !== 50) return '';
+
+  const hosts = ALLOWED_NFSE_HOSTS[env];
+  const encodedKey = encodeURIComponent(cleanKey);
+  const attempts = [
+    { hostname: hosts.sefin, path: `/SefinNacional/nfse/${encodedKey}` },
+    { hostname: hosts.adn, path: `/contribuintes/DFe/${encodedKey}` },
+    { hostname: hosts.adn, path: `/DFe/${encodedKey}` },
+  ];
+
+  for (const attempt of attempts) {
+    try {
+      const govRes = await mtlsGovernmentRequest({
+        hostname: attempt.hostname,
+        path: attempt.path,
+        method: 'GET',
+        certPem: certBundle.certPem,
+        privateKeyPem: certBundle.privateKeyPem,
+        chainPems: certBundle.chainPems,
+        accept: 'application/json, application/xml, text/xml',
+      });
+      if (govRes.statusCode >= 200 && govRes.statusCode < 300) {
+        const text = govRes.body.toString('utf-8');
+        if (text.trim().startsWith('<')) {
+          return text;
+        }
+        try {
+          const parsedJson = JSON.parse(text);
+          const b64 =
+            parsedJson?.nfseXmlGZipB64 ||
+            parsedJson?.NfseXmlGZipB64 ||
+            parsedJson?.ArquivoXml ||
+            parsedJson?.arquivoXml ||
+            parsedJson?.LoteDFe?.[0]?.ArquivoXml ||
+            '';
+          const decoded = decodeAdnArquivoXml(b64);
+          if (decoded) return decoded;
+        } catch {}
+      }
+    } catch {}
+  }
+
+  return '';
+}
+
+async function runQuickAdnSyncForExport(params: {
+  supabaseAdmin: SupabaseClient;
+  adminId: string;
+  env: NfseEnvironment;
+  config: NfseFiscalConfig;
+  certBundle: ExtractedCertificateBundle;
+}): Promise<{ importedCount: number; updatedCount: number; canceledCount: number }> {
+  const { supabaseAdmin, adminId, env, config, certBundle } = params;
+  const ownCnpj = onlyDigits(config.cnpj);
+  const ledger = await loadInvoiceLedger(supabaseAdmin, adminId);
+  const { data: companyClients } = await supabaseAdmin
+    .from('clients')
+    .select('id, name, cpf_cnpj, phone')
+    .eq('admin_id', adminId);
+  const clientsList = companyClients || [];
+
+  const adnHost = ALLOWED_NFSE_HOSTS[env].adn;
+  let currentNsu =
+    env === 'producao'
+      ? Math.max(0, Number(config.lastAdnNsuProducao || 0))
+      : Math.max(0, Number(config.lastAdnNsuHomologacao || 0));
+  let highestNsu = currentNsu;
+  let importedCount = 0;
+  let updatedCount = 0;
+  let canceledCount = 0;
+
+  const MAX_PAGES = 10;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const govRes = await mtlsGovernmentRequest({
+      hostname: adnHost,
+      path: `/contribuintes/DFe/${currentNsu}`,
+      method: 'GET',
+      certPem: certBundle.certPem,
+      privateKeyPem: certBundle.privateKeyPem,
+      chainPems: certBundle.chainPems,
+      accept: 'application/json',
+    });
+
+    if (govRes.statusCode === 404 || govRes.statusCode === 204) break;
+    if (govRes.statusCode < 200 || govRes.statusCode >= 300) break;
+
+    let jsonBody: any = null;
+    try {
+      jsonBody = JSON.parse(govRes.body.toString('utf-8'));
+    } catch {
+      break;
+    }
+
+    const lote: any[] = Array.isArray(jsonBody?.LoteDFe)
+      ? jsonBody.LoteDFe
+      : Array.isArray(jsonBody?.loteDFe)
+        ? jsonBody.loteDFe
+        : [];
+    if (lote.length === 0) break;
+
+    const previousNsu = currentNsu;
+    let batchMaxNsu = currentNsu;
+
+    for (const item of lote) {
+      const itemNsu = Number(item?.NSU ?? item?.nsu ?? 0);
+      if (Number.isFinite(itemNsu) && itemNsu > batchMaxNsu) {
+        batchMaxNsu = itemNsu;
+      }
+
+      const tipoDoc = String(item?.TipoDocumento || item?.tipoDocumento || '').toUpperCase();
+      const tipoEvento = String(item?.TipoEvento || item?.tipoEvento || '').toLowerCase();
+      const itemChave = String(item?.ChaveAcesso || item?.chaveAcesso || '').trim();
+      const itemXml = decodeAdnArquivoXml(item?.ArquivoXml || item?.arquivoXml || '');
+      if (!itemXml) continue;
+
+      if (tipoDoc === 'EVENTO' || /<evento\b/i.test(itemXml)) {
+        const isCancelEvent =
+          tipoEvento.includes('101101') || /<e101101\b/i.test(itemXml) || /cancelamento/i.test(itemXml);
+        if (isCancelEvent && itemChave) {
+          const target = ledger.find((inv) => inv.chaveAcesso === itemChave && inv.environment === env);
+          if (target && target.status !== 'erro') {
+            target.status = 'erro';
+            target.errorMessage = 'Nota cancelada no Portal Nacional (NFS-e)';
+            canceledCount++;
+          }
+        }
+        continue;
+      }
+
+      const parsed = parseAuthorizedNfseXml(
+        itemXml,
+        itemChave,
+        String(item?.DataHoraGeracao || item?.dataHoraGeracao || '')
+      );
+      if (!parsed) continue;
+      if (ownCnpj && parsed.prestCnpj && parsed.prestCnpj !== ownCnpj) continue;
+
+      const outcome = await upsertParsedNfseIntoLedger({
+        supabaseAdmin,
+        adminId,
+        env,
+        xml: itemXml,
+        parsed,
+        ledger,
+        clients: clientsList,
+      });
+      if (outcome === 'imported') importedCount++;
+      else if (outcome === 'updated') updatedCount++;
+    }
+
+    if (batchMaxNsu > highestNsu) highestNsu = batchMaxNsu;
+    if (batchMaxNsu <= previousNsu || lote.length < 50) break;
+    currentNsu = batchMaxNsu;
+  }
+
+  if (highestNsu !== (env === 'producao' ? Number(config.lastAdnNsuProducao || 0) : Number(config.lastAdnNsuHomologacao || 0))) {
+    if (env === 'producao') config.lastAdnNsuProducao = highestNsu;
+    else config.lastAdnNsuHomologacao = highestNsu;
+    config.lastAdnSyncAt = new Date().toISOString();
+    await saveFiscalConfig(supabaseAdmin, adminId, config);
+  }
+
+  if (importedCount > 0 || updatedCount > 0 || canceledCount > 0) {
+    await saveInvoiceLedger(supabaseAdmin, adminId, ledger);
+  }
+
+  return { importedCount, updatedCount, canceledCount };
+}
+
+async function buildAccountingXmlPackage(params: {
+  supabaseAdmin: SupabaseClient;
+  adminId: string;
+  startDate: string;
+  endDate: string;
+  environment: XmlExportEnvFilter;
+  format: XmlExportFormat;
+}): Promise<{
+  buffer: Buffer;
+  fileName: string;
+  contentType: string;
+  includedCount: number;
+  missingXmlCount: number;
+}> {
+  const { supabaseAdmin, adminId, startDate, endDate, environment, format } = params;
+  const config = await loadFiscalConfig(supabaseAdmin, adminId);
+  const ledger = await loadInvoiceLedger(supabaseAdmin, adminId);
+
+  const matched = ledger
+    .filter((inv) => {
+      if (inv.status !== 'autorizada') return false;
+      if (environment !== 'all' && inv.environment !== environment) return false;
+      const ymd = resolveInvoiceDateYmd(inv);
+      if (!ymd) return false;
+      return ymd >= startDate && ymd <= endDate;
+    })
+    .sort((a, b) => {
+      const da = resolveInvoiceDateYmd(a);
+      const db = resolveInvoiceDateYmd(b);
+      if (da !== db) return da.localeCompare(db);
+      return Number(a.numeroNfse || 0) - Number(b.numeroNfse || 0);
+    });
+
+  if (matched.length === 0) {
+    throw new Error(
+      `Nenhuma nota fiscal autorizada encontrada entre ${startDate.split('-').reverse().join('/')} e ${endDate.split('-').reverse().join('/')}.`
+    );
+  }
+
+  let certBundle: ExtractedCertificateBundle | null = null;
+  let ledgerMutated = false;
+
+  const xmlEntries: Array<{ fileName: string; numeroNfse: string; xml: string }> = [];
+  const seenKeys = new Set<string>();
+  const usedFileNames = new Set<string>();
+  let missingXmlCount = 0;
+
+  for (const inv of matched) {
+    const dedupeKey = inv.chaveAcesso ? `${inv.environment}:${inv.chaveAcesso}` : inv.id;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+
+    let xmlText = '';
+    if (inv.xmlStoragePath) {
+      const buf = await readPrivateBuffer(supabaseAdmin, inv.xmlStoragePath);
+      if (buf && buf.length > 30) {
+        xmlText = buf.toString('utf-8').trim();
+      }
+    }
+
+    // Se o XML oficial ainda não estiver salvo no storage, busca diretamente no Portal Nacional da NFS-e
+    if (!xmlText && inv.chaveAcesso) {
+      try {
+        if (!certBundle) {
+          const vault = await loadDecryptedCertVault(supabaseAdmin, adminId);
+          if (vault) {
+            certBundle = extractCertificateBundle(vault.pfxBase64, vault.password);
+          }
+        }
+        if (certBundle) {
+          const fetched = await fetchOfficialNfseXmlByKey(inv.environment, inv.chaveAcesso, certBundle);
+          if (fetched) {
+            xmlText = fetched.trim();
+            const safeAdmin = sanitizeIdSegment(adminId);
+            const safeClient = sanitizeIdSegment(inv.clientId || 'avulso');
+            const xmlPath = `xmls/${safeAdmin}/${safeClient}/${inv.id}.xml`;
+            await savePrivateBuffer(supabaseAdmin, xmlPath, Buffer.from(xmlText, 'utf-8'), 'application/xml');
+            inv.xmlStoragePath = xmlPath;
+            ledgerMutated = true;
+          }
+        }
+      } catch (fetchErr) {
+        console.warn(`[NFS-e Export XML] Falha ao buscar XML da nota ${inv.numeroNfse}:`, fetchErr);
+      }
+    }
+
+    if (!xmlText) {
+      missingXmlCount++;
+      continue;
+    }
+
+    const safeNum = String(inv.numeroNfse || inv.numeroDps || inv.id).replace(/[^a-zA-Z0-9_-]/g, '');
+    const safeKey = String(inv.chaveAcesso || '').replace(/\D/g, '').slice(-12);
+    const baseIndividualName = safeKey ? `NFSe_${safeNum}_${safeKey}` : `NFSe_${safeNum}`;
+    let individualName = `${baseIndividualName}.xml`;
+    let suffix = 2;
+    while (usedFileNames.has(individualName)) {
+      individualName = `${baseIndividualName}_${suffix++}.xml`;
+    }
+    usedFileNames.add(individualName);
+
+    xmlEntries.push({
+      fileName: individualName,
+      numeroNfse: String(inv.numeroNfse || inv.numeroDps || ''),
+      xml: xmlText,
+    });
+  }
+
+  if (ledgerMutated) {
+    await saveInvoiceLedger(supabaseAdmin, adminId, ledger);
+  }
+
+  if (xmlEntries.length === 0) {
+    throw new Error(
+      'As notas encontradas neste período não possuem arquivo XML disponível. Execute "Sincronizar Portal Nacional" e tente novamente.'
+    );
+  }
+
+  const baseName = `NFSe_Contabilidade_${startDate}_a_${endDate}`;
+
+  if (format === 'zip') {
+    const zipEntries = xmlEntries.map((entry) => ({
+      name: entry.fileName,
+      data: Buffer.from(entry.xml, 'utf-8'),
+    }));
+    return {
+      buffer: buildSimpleZipBuffer(zipEntries),
+      fileName: `${baseName}.zip`,
+      contentType: 'application/zip',
+      includedCount: xmlEntries.length,
+      missingXmlCount,
+    };
+  }
+
+  const consolidatedXml = buildConsolidatedNfseXml({
+    xmlDocuments: xmlEntries.map((e) => ({ numeroNfse: e.numeroNfse, xml: e.xml })),
+    startDate,
+    endDate,
+    environment,
+    cnpjEmitente: config.cnpj,
+  });
+
+  return {
+    buffer: consolidatedXml,
+    fileName: `${baseName}.xml`,
+    contentType: 'application/xml; charset=utf-8',
+    includedCount: xmlEntries.length,
+    missingXmlCount,
+  };
+}
+
 function encryptVault(payload: DecryptedCertVault): EncryptedVaultEnvelope {
   const key = getVaultEncryptionKey();
   const iv = crypto.randomBytes(12);
@@ -286,18 +853,23 @@ function encryptVault(payload: DecryptedCertVault): EncryptedVaultEnvelope {
 }
 
 function decryptVault(envelope: EncryptedVaultEnvelope): DecryptedCertVault {
-  const key = getVaultEncryptionKey();
-  const decipher = crypto.createDecipheriv(
-    'aes-256-gcm',
-    key,
-    Buffer.from(envelope.iv, 'base64')
-  );
-  decipher.setAuthTag(Buffer.from(envelope.authTag, 'base64'));
-  const decrypted = Buffer.concat([
-    decipher.update(Buffer.from(envelope.ciphertext, 'base64')),
-    decipher.final(),
-  ]);
-  return JSON.parse(decrypted.toString('utf-8')) as DecryptedCertVault;
+  const iv = Buffer.from(envelope.iv, 'base64');
+  const authTag = Buffer.from(envelope.authTag, 'base64');
+  const ciphertext = Buffer.from(envelope.ciphertext, 'base64');
+
+  let lastErr: unknown = null;
+  for (const key of getCandidateVaultEncryptionKeys()) {
+    try {
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(authTag);
+      const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+      return JSON.parse(decrypted.toString('utf-8')) as DecryptedCertVault;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  throw lastErr || new Error('Falha ao descriptografar cofre do certificado.');
 }
 
 export function sanitizeIdSegment(raw: string): string {
@@ -4225,6 +4797,251 @@ export function registerNfseRoutes(app: Express, supabaseAdmin: SupabaseClient):
         success: false,
         error: err?.message || 'Erro ao importar nota fiscal pela Chave de Acesso.',
       });
+    }
+  });
+
+  // 11a. POST Preview Accounting XML Export by Date Range (optionally syncs ADN first)
+  app.post('/api/nfse/export-xml/preview', async (req: Request, res: Response) => {
+    try {
+      const actor = await authenticateRequest(req, supabaseAdmin);
+      if (!actor) return res.status(401).json({ error: 'Sessão expirada ou não autenticada.' });
+      if (actor.role !== 'admin' && actor.role !== 'manager') {
+        return res.status(403).json({ error: 'Sem permissão para exportar XMLs fiscais.' });
+      }
+
+      const startDate = String(req.body?.startDate || '').trim();
+      const endDate = String(req.body?.endDate || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+        return res.status(400).json({ error: 'Informe uma data inicial e uma data final válidas (AAAA-MM-DD).' });
+      }
+      if (startDate > endDate) {
+        return res.status(400).json({ error: 'A data inicial não pode ser maior que a data final.' });
+      }
+
+      const requestedEnv = req.body?.environment;
+      const environment: XmlExportEnvFilter =
+        requestedEnv === 'homologacao' || requestedEnv === 'all' ? requestedEnv : 'producao';
+      const syncBeforeExport = Boolean(req.body?.syncBeforeExport);
+
+      let syncedNewCount = 0;
+      let syncWarning: string | null = null;
+
+      if (syncBeforeExport) {
+        try {
+          const config = await loadFiscalConfig(supabaseAdmin, actor.adminId);
+          if (config.certMeta?.configured) {
+            const vault = await loadDecryptedCertVault(supabaseAdmin, actor.adminId);
+            if (vault) {
+              const certBundle = extractCertificateBundle(vault.pfxBase64, vault.password);
+              const envsToSync: NfseEnvironment[] =
+                environment === 'all' ? ['producao', 'homologacao'] : [environment];
+              for (const syncTargetEnv of envsToSync) {
+                const syncResult = await runQuickAdnSyncForExport({
+                  supabaseAdmin,
+                  adminId: actor.adminId,
+                  env: syncTargetEnv,
+                  config,
+                  certBundle,
+                });
+                syncedNewCount += syncResult.importedCount;
+              }
+            }
+          }
+        } catch (syncErr: any) {
+          syncWarning = syncErr?.message || 'Não foi possível consultar o Portal Nacional agora; exibindo notas já sincronizadas.';
+        }
+      }
+
+      const ledger = await loadInvoiceLedger(supabaseAdmin, actor.adminId);
+      const seenPreviewKeys = new Set<string>();
+      const matched = ledger
+        .filter((inv) => {
+          if (inv.status !== 'autorizada') return false;
+          if (environment !== 'all' && inv.environment !== environment) return false;
+          const ymd = resolveInvoiceDateYmd(inv);
+          if (!ymd) return false;
+          if (ymd < startDate || ymd > endDate) return false;
+          const dedupeKey = inv.chaveAcesso ? `${inv.environment}:${inv.chaveAcesso}` : inv.id;
+          if (seenPreviewKeys.has(dedupeKey)) return false;
+          seenPreviewKeys.add(dedupeKey);
+          return true;
+        })
+        .sort((a, b) => {
+          const da = resolveInvoiceDateYmd(a);
+          const db = resolveInvoiceDateYmd(b);
+          if (da !== db) return da.localeCompare(db);
+          return Number(a.numeroNfse || 0) - Number(b.numeroNfse || 0);
+        });
+
+      const totalAmount = matched.reduce((acc, inv) => acc + (Number(inv.valor) || 0), 0);
+
+      return res.json({
+        success: true,
+        startDate,
+        endDate,
+        environment,
+        count: matched.length,
+        totalAmount,
+        syncedNewCount,
+        syncWarning,
+        invoices: matched.map((inv) => ({
+          id: inv.id,
+          numeroNfse: inv.numeroNfse,
+          dataCompetencia: resolveInvoiceDateYmd(inv),
+          issuedAt: inv.issuedAt,
+          clientName: inv.clientName,
+          clientDocument: inv.clientDocument || '',
+          valor: Number(inv.valor) || 0,
+          environment: inv.environment,
+          origin: inv.origin || 'system',
+          chaveAcesso: inv.chaveAcesso,
+          hasXmlCached: Boolean(inv.xmlStoragePath),
+        })),
+      });
+    } catch (err: any) {
+      console.error('[NFS-e POST /export-xml/preview] Erro:', err);
+      return res.status(500).json({
+        success: false,
+        error: err?.message || 'Erro ao pesquisar notas do período selecionado.',
+      });
+    }
+  });
+
+  // 11b. POST Download Consolidated Accounting XML (or ZIP) directly (Desktop / Web)
+  app.post('/api/nfse/export-xml/download', async (req: Request, res: Response) => {
+    try {
+      const actor = await authenticateRequest(req, supabaseAdmin);
+      if (!actor) return res.status(401).json({ error: 'Sessão expirada ou não autenticada.' });
+      if (actor.role !== 'admin' && actor.role !== 'manager') {
+        return res.status(403).json({ error: 'Sem permissão para baixar XMLs fiscais.' });
+      }
+
+      const startDate = String(req.body?.startDate || '').trim();
+      const endDate = String(req.body?.endDate || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+        return res.status(400).json({ error: 'Informe uma data inicial e uma data final válidas (AAAA-MM-DD).' });
+      }
+      if (startDate > endDate) {
+        return res.status(400).json({ error: 'A data inicial não pode ser maior que a data final.' });
+      }
+
+      const requestedEnv = req.body?.environment;
+      const environment: XmlExportEnvFilter =
+        requestedEnv === 'homologacao' || requestedEnv === 'all' ? requestedEnv : 'producao';
+      const format: XmlExportFormat = req.body?.format === 'zip' ? 'zip' : 'xml';
+
+      const pkg = await buildAccountingXmlPackage({
+        supabaseAdmin,
+        adminId: actor.adminId,
+        startDate,
+        endDate,
+        environment,
+        format,
+      });
+
+      res.status(200);
+      res.setHeader('Content-Type', pkg.contentType);
+      res.setHeader('Content-Length', String(pkg.buffer.length));
+      res.setHeader('Content-Disposition', `attachment; filename="${pkg.fileName}"`);
+      res.setHeader('X-NFSe-Export-Count', String(pkg.includedCount));
+      res.setHeader('X-NFSe-Export-Missing', String(pkg.missingXmlCount));
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        'Content-Disposition, X-NFSe-Export-Count, X-NFSe-Export-Missing'
+      );
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.end(pkg.buffer);
+    } catch (err: any) {
+      console.error('[NFS-e POST /export-xml/download] Erro:', err);
+      return res.status(400).json({
+        success: false,
+        error: err?.message || 'Erro ao gerar arquivo XML das notas do período.',
+      });
+    }
+  });
+
+  // 11c. POST Create Short-Lived Signed Ticket for Native Android/iOS XML Batch Download
+  app.post('/api/nfse/export-xml/ticket', async (req: Request, res: Response) => {
+    try {
+      const actor = await authenticateRequest(req, supabaseAdmin);
+      if (!actor) return res.status(401).json({ error: 'Sessão expirada ou não autenticada.' });
+      if (actor.role !== 'admin' && actor.role !== 'manager') {
+        return res.status(403).json({ error: 'Sem permissão para baixar XMLs fiscais.' });
+      }
+
+      const startDate = String(req.body?.startDate || '').trim();
+      const endDate = String(req.body?.endDate || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+        return res.status(400).json({ error: 'Informe uma data inicial e uma data final válidas (AAAA-MM-DD).' });
+      }
+      if (startDate > endDate) {
+        return res.status(400).json({ error: 'A data inicial não pode ser maior que a data final.' });
+      }
+
+      const requestedEnv = req.body?.environment;
+      const environment: XmlExportEnvFilter =
+        requestedEnv === 'homologacao' || requestedEnv === 'all' ? requestedEnv : 'producao';
+      const format: XmlExportFormat = req.body?.format === 'zip' ? 'zip' : 'xml';
+
+      const fileName = `NFSe_Contabilidade_${startDate}_a_${endDate}.${format}`;
+      const ticket = createSignedXmlExportTicket({
+        adminId: actor.adminId,
+        startDate,
+        endDate,
+        environment,
+        format,
+        exp: Date.now() + 5 * 60 * 1000,
+      });
+
+      const relativePath = `/api/nfse/export-xml-ticket/${encodeURIComponent(ticket)}/${encodeURIComponent(fileName)}`;
+      return res.json({
+        success: true,
+        ticket,
+        fileName,
+        relativePath,
+      });
+    } catch (err: any) {
+      console.error('[NFS-e POST /export-xml/ticket] Erro:', err);
+      return res.status(500).json({
+        success: false,
+        error: err?.message || 'Erro ao gerar link seguro de download do XML.',
+      });
+    }
+  });
+
+  // 11d. GET Stream Signed Accounting XML/ZIP Package (for Android DownloadManager / Chrome)
+  app.get('/api/nfse/export-xml-ticket/:ticket/:fileName?', async (req: Request, res: Response) => {
+    try {
+      const payload = verifySignedXmlExportTicket(req.params.ticket);
+      if (!payload) {
+        res.status(403).setHeader('Content-Type', 'text/html; charset=utf-8');
+        return res.end(
+          '<!doctype html><html lang="pt-BR"><body style="font-family:sans-serif;padding:24px;text-align:center;"><h3>Link de exportação expirado</h3><p>Volte ao aplicativo RS Piscinas e clique novamente em Baixar XML.</p></body></html>'
+        );
+      }
+
+      const pkg = await buildAccountingXmlPackage({
+        supabaseAdmin,
+        adminId: payload.adminId,
+        startDate: payload.startDate,
+        endDate: payload.endDate,
+        environment: payload.environment,
+        format: payload.format,
+      });
+
+      res.status(200);
+      res.setHeader('Content-Type', pkg.contentType);
+      res.setHeader('Content-Length', String(pkg.buffer.length));
+      res.setHeader('Content-Disposition', `attachment; filename="${pkg.fileName}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.end(pkg.buffer);
+    } catch (err: any) {
+      console.error('[NFS-e GET /export-xml-ticket] Erro:', err);
+      res.status(400).setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.end(
+        `<!doctype html><html lang="pt-BR"><body style="font-family:sans-serif;padding:24px;text-align:center;"><h3>Não foi possível gerar o arquivo XML</h3><p>${String(err?.message || 'Erro desconhecido').replace(/</g, '&lt;')}</p></body></html>`
+      );
     }
   });
 }

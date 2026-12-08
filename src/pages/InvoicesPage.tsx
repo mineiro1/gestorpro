@@ -27,6 +27,8 @@ import {
   ShieldCheck,
   AlertTriangle,
   Trash2,
+  FileCode2,
+  Calendar,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { supabase } from '../lib/supabase';
@@ -50,12 +52,17 @@ import {
   formatCpfCnpjInput,
   buildFormattedAddressLine,
   validateTomadorFiscalData,
+  previewNfseXmlExport,
+  downloadNfseXmlBatch,
   type NfseEnvironment,
   type NfseFiscalConfig,
   type NfseInvoiceRecord,
   type ClientFiscalAddress,
   type ClientFiscalProfile,
   type BatchWhatsappManualItem,
+  type NfseXmlExportFormat,
+  type NfseXmlExportEnvFilter,
+  type NfseXmlExportPreviewResult,
 } from '../lib/nfseApi';
 import { openWhatsApp, getEffectiveWhatsAppProvider } from '../lib/whatsapp';
 
@@ -242,6 +249,28 @@ export default function InvoicesPage() {
   const [syncEnv, setSyncEnv] = useState<NfseEnvironment>('producao');
   const [importKeyInput, setImportKeyInput] = useState('');
   const [importingKey, setImportingKey] = useState(false);
+
+  // Accounting XML Batch Export Modal State
+  const [showXmlExportModal, setShowXmlExportModal] = useState(false);
+  const [xmlStartDate, setXmlStartDate] = useState(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    return `${y}-${m}-01`;
+  });
+  const [xmlEndDate, setXmlEndDate] = useState(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  });
+  const [xmlEnvFilter, setXmlEnvFilter] = useState<NfseXmlExportEnvFilter>('producao');
+  const [xmlFormat, setXmlFormat] = useState<NfseXmlExportFormat>('zip');
+  const [xmlSyncBeforeSearch, setXmlSyncBeforeSearch] = useState(true);
+  const [xmlSearching, setXmlSearching] = useState(false);
+  const [xmlDownloading, setXmlDownloading] = useState(false);
+  const [xmlPreview, setXmlPreview] = useState<NfseXmlExportPreviewResult | null>(null);
 
   // Manual WhatsApp Queue Modal State (when Settings provider is 'manual')
   const [manualWhatsappQueue, setManualWhatsappQueue] = useState<BatchWhatsappManualItem[]>([]);
@@ -609,6 +638,161 @@ export default function InvoicesPage() {
       });
     } finally {
       setImportingKey(false);
+    }
+  };
+
+  // ---- Accounting XML Batch Export Handlers ----
+  const applyXmlDatePreset = (preset: 'last7' | 'currentMonth' | 'previousMonth') => {
+    const now = new Date();
+    const toYmd = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+    if (preset === 'last7') {
+      const start = new Date(now);
+      start.setDate(start.getDate() - 6);
+      setXmlStartDate(toYmd(start));
+      setXmlEndDate(toYmd(now));
+    } else if (preset === 'currentMonth') {
+      const start = new Date(now.getFullYear(), now.getMonth(), 1);
+      setXmlStartDate(toYmd(start));
+      setXmlEndDate(toYmd(now));
+    } else {
+      const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const end = new Date(now.getFullYear(), now.getMonth(), 0);
+      setXmlStartDate(toYmd(start));
+      setXmlEndDate(toYmd(end));
+    }
+    setXmlPreview(null);
+  };
+
+  const handleOpenXmlExportModal = () => {
+    setXmlPreview(null);
+    setShowXmlExportModal(true);
+  };
+
+  const handleSearchXmlPeriod = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!xmlStartDate || !xmlEndDate) {
+      notify({
+        type: 'warning',
+        title: 'Informe as datas',
+        message: 'Selecione a data inicial e a data final para pesquisar as notas.',
+      });
+      return;
+    }
+    if (xmlStartDate > xmlEndDate) {
+      notify({
+        type: 'warning',
+        title: 'Período inválido',
+        message: 'A data inicial não pode ser maior que a data final.',
+      });
+      return;
+    }
+
+    setXmlSearching(true);
+    try {
+      const result = await previewNfseXmlExport({
+        startDate: xmlStartDate,
+        endDate: xmlEndDate,
+        environment: xmlEnvFilter,
+        syncBeforeExport: Boolean(xmlSyncBeforeSearch && certConfigured),
+      });
+      setXmlPreview(result);
+
+      if (result.syncedNewCount > 0) {
+        const refreshed = await listNfseInvoices().catch(() => null);
+        if (refreshed) setInvoices(refreshed);
+      }
+
+      if (result.count === 0) {
+        notify({
+          type: 'info',
+          title: 'Nenhuma nota no período',
+          message: `Não foram encontradas notas autorizadas entre ${xmlStartDate.split('-').reverse().join('/')} e ${xmlEndDate.split('-').reverse().join('/')}.`,
+        });
+      }
+    } catch (err: any) {
+      notify({
+        type: 'error',
+        title: 'Erro ao pesquisar período',
+        message: err?.message || 'Não foi possível consultar as notas desse período.',
+      });
+    } finally {
+      setXmlSearching(false);
+    }
+  };
+
+  const handleDownloadXmlPeriod = async () => {
+    if (!xmlStartDate || !xmlEndDate) {
+      notify({
+        type: 'warning',
+        title: 'Informe as datas',
+        message: 'Selecione a data inicial e a data final.',
+      });
+      return;
+    }
+    if (xmlStartDate > xmlEndDate) {
+      notify({
+        type: 'warning',
+        title: 'Período inválido',
+        message: 'A data inicial não pode ser maior que a data final.',
+      });
+      return;
+    }
+
+    setXmlDownloading(true);
+    try {
+      // Se o usuário ainda não pesquisou o período atual, pesquisa (e sincroniza se marcado) antes de baixar
+      let activePreview = xmlPreview;
+      if (
+        !activePreview ||
+        activePreview.startDate !== xmlStartDate ||
+        activePreview.endDate !== xmlEndDate ||
+        activePreview.environment !== xmlEnvFilter
+      ) {
+        activePreview = await previewNfseXmlExport({
+          startDate: xmlStartDate,
+          endDate: xmlEndDate,
+          environment: xmlEnvFilter,
+          syncBeforeExport: Boolean(xmlSyncBeforeSearch && certConfigured),
+        });
+        setXmlPreview(activePreview);
+        if (activePreview.syncedNewCount > 0) {
+          const refreshed = await listNfseInvoices().catch(() => null);
+          if (refreshed) setInvoices(refreshed);
+        }
+      }
+
+      if (!activePreview || activePreview.count === 0) {
+        notify({
+          type: 'warning',
+          title: 'Nenhuma nota para exportar',
+          message: 'Nenhuma nota fiscal autorizada foi encontrada nesse intervalo de datas.',
+        });
+        return;
+      }
+
+      const res = await downloadNfseXmlBatch({
+        startDate: xmlStartDate,
+        endDate: xmlEndDate,
+        environment: xmlEnvFilter,
+        format: xmlFormat,
+      });
+
+      const exportedTotal = res.count ?? activePreview.count;
+      notify({
+        type: 'success',
+        title: xmlFormat === 'zip' ? 'Pacote ZIP de XMLs gerado' : 'Arquivo XML consolidado gerado',
+        message: `${res.fileName} baixado com ${exportedTotal} ${exportedTotal === 1 ? 'nota fiscal' : 'notas fiscais'} pronta(s) para envio à contabilidade.${res.missing ? ` (${res.missing} nota(s) sem XML disponível no portal.)` : ''}`,
+      });
+    } catch (err: any) {
+      notify({
+        type: 'error',
+        title: 'Erro ao baixar XML',
+        message: err?.message || 'Não foi possível gerar o arquivo XML para download.',
+      });
+    } finally {
+      setXmlDownloading(false);
     }
   };
 
@@ -1320,6 +1504,15 @@ export default function InvoicesPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleOpenXmlExportModal}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-500/90 hover:bg-emerald-500 border border-emerald-300/40 text-xs sm:text-sm font-semibold text-white transition-colors cursor-pointer shadow-xs"
+              title="Pesquisar período e baixar arquivo XML das notas para a contabilidade"
+            >
+              <FileCode2 size={15} />
+              <span>Exportar XML</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowSyncModal(true)}
@@ -3033,6 +3226,292 @@ export default function InvoicesPage() {
               >
                 Fechar
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* MODAL 5: EXPORTAR XML POR PERÍODO PARA CONTABILIDADE                */}
+      {/* =================================================================== */}
+      {showXmlExportModal && (
+        <div
+          className="fixed inset-0 z-[115] bg-[#140729]/65 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !xmlSearching && !xmlDownloading && setShowXmlExportModal(false)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-[#191229] border border-[#E5E0EF] dark:border-[#2C2045] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="px-5 py-4 border-b border-[#EFEBF7] dark:border-[#281E40] flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                  <FileCode2 size={18} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-[#1E1B2E] dark:text-[#F4F1FA] truncate">
+                    Exportar XML para Contabilidade
+                  </h3>
+                  <p className="text-xs text-[#6B6782] dark:text-[#A89EC0] truncate">
+                    Pesquise por data inicial e final e baixe o XML oficial das notas do Portal Nacional
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={xmlSearching || xmlDownloading}
+                onClick={() => setShowXmlExportModal(false)}
+                className="p-1.5 rounded-lg text-[#6B6782] hover:bg-[#F5F4F9] dark:hover:bg-[#261B40] cursor-pointer disabled:opacity-50"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-5 space-y-4 overflow-y-auto flex-1">
+              <form onSubmit={handleSearchXmlPeriod} className="space-y-4">
+                {/* Atalhos rápidos de período */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-semibold text-[#6B6782] dark:text-[#A89EC0] uppercase tracking-wider">
+                    Atalhos:
+                  </span>
+                  <button
+                    type="button"
+                    disabled={xmlSearching || xmlDownloading}
+                    onClick={() => applyXmlDatePreset('last7')}
+                    className="px-2.5 py-1 rounded-lg border border-[#E2DCEB] dark:border-[#322550] bg-[#FAF8FD] dark:bg-[#211836] hover:bg-[#F3E8FF] dark:hover:bg-[#2B1F47] text-xs font-medium text-[#1E1B2E] dark:text-[#EDE8F7] transition-colors cursor-pointer"
+                  >
+                    Últimos 7 dias
+                  </button>
+                  <button
+                    type="button"
+                    disabled={xmlSearching || xmlDownloading}
+                    onClick={() => applyXmlDatePreset('currentMonth')}
+                    className="px-2.5 py-1 rounded-lg border border-[#E2DCEB] dark:border-[#322550] bg-[#FAF8FD] dark:bg-[#211836] hover:bg-[#F3E8FF] dark:hover:bg-[#2B1F47] text-xs font-medium text-[#1E1B2E] dark:text-[#EDE8F7] transition-colors cursor-pointer"
+                  >
+                    Mês atual
+                  </button>
+                  <button
+                    type="button"
+                    disabled={xmlSearching || xmlDownloading}
+                    onClick={() => applyXmlDatePreset('previousMonth')}
+                    className="px-2.5 py-1 rounded-lg border border-[#E2DCEB] dark:border-[#322550] bg-[#FAF8FD] dark:bg-[#211836] hover:bg-[#F3E8FF] dark:hover:bg-[#2B1F47] text-xs font-medium text-[#1E1B2E] dark:text-[#EDE8F7] transition-colors cursor-pointer"
+                  >
+                    Mês anterior
+                  </button>
+                </div>
+
+                {/* Data Inicial e Data Final */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label className="flex items-center gap-1.5 text-xs font-semibold text-[#1E1B2E] dark:text-[#EDE8F7]">
+                      <Calendar size={13} className="text-[#6B21A8] dark:text-[#C084FC]" />
+                      <span>Data inicial</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={xmlStartDate}
+                      onChange={(e) => {
+                        setXmlStartDate(e.target.value);
+                        setXmlPreview(null);
+                      }}
+                      required
+                      className="w-full rounded-xl bg-[#F5F4F9] dark:bg-[#211836] border border-[#DCD6EA] dark:border-[#342754] px-3 py-2.5 text-sm font-medium text-[#1E1B2E] dark:text-[#F4F1FA] focus:outline-none focus:ring-2 focus:ring-[#6B21A8]/30"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="flex items-center gap-1.5 text-xs font-semibold text-[#1E1B2E] dark:text-[#EDE8F7]">
+                      <Calendar size={13} className="text-[#6B21A8] dark:text-[#C084FC]" />
+                      <span>Data final</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={xmlEndDate}
+                      onChange={(e) => {
+                        setXmlEndDate(e.target.value);
+                        setXmlPreview(null);
+                      }}
+                      required
+                      className="w-full rounded-xl bg-[#F5F4F9] dark:bg-[#211836] border border-[#DCD6EA] dark:border-[#342754] px-3 py-2.5 text-sm font-medium text-[#1E1B2E] dark:text-[#F4F1FA] focus:outline-none focus:ring-2 focus:ring-[#6B21A8]/30"
+                    />
+                  </div>
+                </div>
+
+                {/* Ambiente e Formato */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-[#1E1B2E] dark:text-[#EDE8F7]">
+                      Ambiente das notas
+                    </label>
+                    <select
+                      value={xmlEnvFilter}
+                      onChange={(e) => {
+                        setXmlEnvFilter(e.target.value as NfseXmlExportEnvFilter);
+                        setXmlPreview(null);
+                      }}
+                      className="w-full rounded-xl bg-[#F5F4F9] dark:bg-[#211836] border border-[#DCD6EA] dark:border-[#342754] px-3 py-2.5 text-xs sm:text-sm font-medium text-[#1E1B2E] dark:text-[#F4F1FA]"
+                    >
+                      <option value="producao">Produção · Notas oficiais (Contabilidade)</option>
+                      <option value="homologacao">Homologação · Testes</option>
+                      <option value="all">Todos os ambientes</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-[#1E1B2E] dark:text-[#EDE8F7]">
+                      Formato do download
+                    </label>
+                    <select
+                      value={xmlFormat}
+                      onChange={(e) => setXmlFormat(e.target.value as NfseXmlExportFormat)}
+                      className="w-full rounded-xl bg-[#F5F4F9] dark:bg-[#211836] border border-[#DCD6EA] dark:border-[#342754] px-3 py-2.5 text-xs sm:text-sm font-medium text-[#1E1B2E] dark:text-[#F4F1FA]"
+                    >
+                      <option value="zip">Pacote ZIP com XMLs individuais (.zip) · Recomendado</option>
+                      <option value="xml">Arquivo XML único consolidado (.xml)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {xmlFormat === 'zip' ? (
+                  <div className="rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/50 px-3.5 py-2.5 text-xs text-emerald-900 dark:text-emerald-200 leading-relaxed">
+                    <strong>Padrão oficial para contabilidade:</strong> gera 1 arquivo <code>.xml</code> assinado por nota fiscal dentro do pacote <code>.zip</code>, compatível com Domínio, Questor, Alterdata, Contmatic, Fortes, SCI e demais sistemas contábeis.
+                  </div>
+                ) : (
+                  <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                    <strong>Atenção ao importar na contabilidade:</strong> o arquivo <code>.xml</code> único contém todas as notas do período dentro de <code>&lt;ListaNFSe&gt;</code>, mas o leiaute oficial do Padrão Nacional prevê 1 nota por arquivo — por isso, a maioria dos sistemas contábeis lê apenas a 1ª nota de um XML consolidado. Para importar todas as notas em lote, escolha <strong>Pacote ZIP com XMLs individuais (.zip)</strong>.
+                  </div>
+                )}
+
+                {/* Sincronizar direto do Portal da NFS-e */}
+                {certConfigured && (
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#FAF8FD] dark:bg-[#211836] border border-[#E6E0F2] dark:border-[#322550] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={xmlSyncBeforeSearch}
+                      onChange={(e) => setXmlSyncBeforeSearch(e.target.checked)}
+                      className="mt-0.5 rounded border-[#C4B5FD] text-[#6B21A8] focus:ring-[#6B21A8]"
+                    />
+                    <span className="text-xs text-[#433E57] dark:text-[#D5CBE8] leading-relaxed">
+                      <strong className="text-[#1E1B2E] dark:text-white">
+                        Buscar novas notas direto do Portal da NFS-e (ADN)
+                      </strong>{' '}
+                      antes de montar o arquivo, garantindo que notas emitidas fora deste sistema também entrem no XML.
+                    </span>
+                  </label>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="submit"
+                    disabled={xmlSearching || xmlDownloading}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#DCD6EA] dark:border-[#342754] bg-white dark:bg-[#211836] hover:bg-[#F5F4F9] dark:hover:bg-[#2A1F45] text-xs sm:text-sm font-semibold text-[#1E1B2E] dark:text-[#F4F1FA] transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {xmlSearching ? (
+                      <Loader2 size={15} className="animate-spin text-[#6B21A8]" />
+                    ) : (
+                      <Search size={15} className="text-[#6B21A8] dark:text-[#C084FC]" />
+                    )}
+                    <span>{xmlSearching ? 'Consultando notas...' : 'Pesquisar período'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleDownloadXmlPeriod}
+                    disabled={xmlSearching || xmlDownloading}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60 shadow-xs"
+                  >
+                    {xmlDownloading ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : (
+                      <Download size={15} />
+                    )}
+                    <span>
+                      {xmlDownloading
+                        ? 'Gerando arquivo...'
+                        : xmlPreview
+                          ? `Baixar ${xmlFormat.toUpperCase()} (${xmlPreview.count} ${xmlPreview.count === 1 ? 'nota' : 'notas'})`
+                          : `Pesquisar e Baixar ${xmlFormat.toUpperCase()}`}
+                    </span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Resultado da pesquisa */}
+              {xmlPreview && (
+                <div className="space-y-3 pt-2 border-t border-[#EFEBF7] dark:border-[#281E40]">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                    <div className="rounded-xl bg-[#FAF8FD] dark:bg-[#211836] border border-[#E6E0F2] dark:border-[#322550] px-3.5 py-2.5">
+                      <p className="text-[11px] font-medium text-[#6B6782] dark:text-[#A89EC0]">
+                        Notas encontradas
+                      </p>
+                      <p className="text-lg font-extrabold text-[#1E1B2E] dark:text-white tabular-nums">
+                        {xmlPreview.count}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-[#FAF8FD] dark:bg-[#211836] border border-[#E6E0F2] dark:border-[#322550] px-3.5 py-2.5">
+                      <p className="text-[11px] font-medium text-[#6B6782] dark:text-[#A89EC0]">
+                        Valor total no período
+                      </p>
+                      <p className="text-lg font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                        {formatCurrencyBR(xmlPreview.totalAmount)}
+                      </p>
+                    </div>
+                    <div className="col-span-2 sm:col-span-1 rounded-xl bg-[#FAF8FD] dark:bg-[#211836] border border-[#E6E0F2] dark:border-[#322550] px-3.5 py-2.5">
+                      <p className="text-[11px] font-medium text-[#6B6782] dark:text-[#A89EC0]">
+                        Novas do Portal NFS-e
+                      </p>
+                      <p className="text-lg font-extrabold text-[#6B21A8] dark:text-[#C084FC] tabular-nums">
+                        +{xmlPreview.syncedNewCount}
+                      </p>
+                    </div>
+                  </div>
+
+                  {xmlPreview.syncWarning && (
+                    <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+                      {xmlPreview.syncWarning}
+                    </div>
+                  )}
+
+                  {xmlPreview.invoices.length > 0 ? (
+                    <div className="rounded-xl border border-[#E5E0EF] dark:border-[#2C2045] overflow-hidden">
+                      <div className="max-h-56 overflow-y-auto divide-y divide-[#EFEBF7] dark:divide-[#261B3D]">
+                        {xmlPreview.invoices.map((inv) => (
+                          <div
+                            key={inv.id}
+                            className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs bg-white dark:bg-[#191229]"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="font-bold text-[#1E1B2E] dark:text-white tabular-nums">
+                                  NFS-e nº {inv.numeroNfse}
+                                </span>
+                                <span className="text-[11px] text-[#6B6782] dark:text-[#A89EC0] tabular-nums">
+                                  {inv.dataCompetencia.split('-').reverse().join('/')}
+                                </span>
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#F3E8FF] dark:bg-[#2A1C46] text-[#6B21A8] dark:text-[#D8B4FE]">
+                                  {inv.origin === 'adn' ? 'Portal NFS-e' : 'Sistema'}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-[#6B6782] dark:text-[#A89EC0] truncate mt-0.5">
+                                {inv.clientName}
+                                {inv.clientDocument ? ` · ${inv.clientDocument}` : ''}
+                              </p>
+                            </div>
+                            <span className="font-bold text-[#1E1B2E] dark:text-[#F4F1FA] tabular-nums shrink-0">
+                              {formatCurrencyBR(inv.valor)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-dashed border-[#DCD6EA] dark:border-[#342754] p-5 text-center text-xs text-[#6B6782] dark:text-[#A89EC0]">
+                      Nenhuma nota fiscal autorizada encontrada nesse intervalo de datas.
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>
