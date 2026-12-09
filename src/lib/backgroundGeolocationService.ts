@@ -35,6 +35,7 @@ export interface GeoPoint {
 }
 
 export type TrackingMode =
+  | 'native_android_headless'
   | 'native_os_background'
   | 'web_lightweight'
   | 'inactive';
@@ -205,7 +206,7 @@ class NativeBackgroundGeolocationService {
       const id = await BackgroundGeolocation.addWatcher(
         {
           backgroundTitle: 'RS Piscinas',
-          backgroundMessage: 'Rastreamento de rota em execução',
+          backgroundMessage: 'Ativo',
           requestPermissions: true,
           stale: false,
           distanceFilter: BALANCED_DISTANCE_FILTER_METERS,

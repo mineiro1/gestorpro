@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState, useRef } from 'r
 import { supabase } from '../lib/supabase';
 import { User } from '@supabase/supabase-js';
 import { useRealtimeUpdates } from '../hooks/useRealtimeUpdates';
+import { stopPersistentAndroidTracking } from '../lib/persistentLocationPlugin';
 
 export interface UserProfile {
   uid: string;
@@ -129,7 +130,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     // Listen for changes on auth state (logged in, signed out, etc.)
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT') {
+        stopPersistentAndroidTracking().catch(() => {});
+      }
       handleUserChange(session?.user ?? null, true);
     });
 

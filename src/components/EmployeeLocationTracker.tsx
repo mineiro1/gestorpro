@@ -9,6 +9,12 @@ import {
   calculateDistanceMeters,
   GeoPoint,
 } from '../lib/backgroundGeolocationService';
+import {
+  isPersistentAndroidPluginAvailable,
+  startPersistentAndroidTracking,
+  updatePersistentAndroidContext,
+  requestPersistentAndroidBackgroundPermission,
+} from '../lib/persistentLocationPlugin';
 
 export { type TechnicianTelemetry } from '../lib/fleetRealtime';
 
@@ -325,6 +331,8 @@ export default function EmployeeLocationTracker() {
     };
 
     const handleActiveVisitChange = () => {
+      const currentClient = localStorage.getItem('active_visit_client_name') || '';
+      updatePersistentAndroidContext(currentClient).catch(() => {});
       if (lastCoordsRef.current) {
         transmitPresence(lastCoordsRef.current, true);
       }
@@ -343,15 +351,51 @@ export default function EmployeeLocationTracker() {
     window.addEventListener('online', handleOnline);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
-    nativeBackgroundGeolocation
-      .start((point) => {
-        if (isMounted) {
-          transmitPresence(point);
+    let usingPersistentNativeAndroid = false;
+
+    const startTrackingPipeline = async () => {
+      const prof = userProfileRef.current;
+      const isAdm = isAdminRef.current;
+      const companyAdminId = isAdm ? prof?.uid : prof?.adminId || prof?.uid;
+
+      if (isPersistentAndroidPluginAvailable() && prof?.uid && companyAdminId) {
+        const status = await startPersistentAndroidTracking({
+          endpointUrl: getApiUrl('/api/fleet/telemetry'),
+          userId: prof.uid,
+          adminId: companyAdminId,
+          name: prof.name || 'Colaborador',
+          email: prof.email || '',
+          role: prof.role || 'employee',
+          currentClientName: localStorage.getItem('active_visit_client_name') || '',
+          notificationTitle: 'RS Piscinas',
+          notificationText: 'Ativo',
+        });
+
+        if (status?.started) {
+          usingPersistentNativeAndroid = true;
+          // Solicita permissão "Permitir o tempo todo" caso ainda esteja apenas em uso
+          if (status.hasLocationPermission && !status.hasBackgroundLocation) {
+            requestPersistentAndroidBackgroundPermission().catch(() => {});
+          }
+          return;
         }
-      })
-      .catch((err) => {
-        console.warn('[EmployeeLocationTracker] Falha ao iniciar serviço de localização:', err);
-      });
+      }
+
+      if (!isMounted) return;
+
+      // Fallback para Web, iOS ou APKs anteriores sem o serviço nativo headless
+      nativeBackgroundGeolocation
+        .start((point) => {
+          if (isMounted) {
+            transmitPresence(point);
+          }
+        })
+        .catch((err) => {
+          console.warn('[EmployeeLocationTracker] Falha ao iniciar serviço de localização:', err);
+        });
+    };
+
+    startTrackingPipeline();
 
     return () => {
       isMounted = false;
@@ -361,9 +405,13 @@ export default function EmployeeLocationTracker() {
       window.removeEventListener('online', handleOnline);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
 
-      nativeBackgroundGeolocation.stop().catch((err) => {
-        console.warn('[EmployeeLocationTracker] Falha ao encerrar serviço de localização:', err);
-      });
+      // No modo nativo headless Android, NÃO encerramos o ForegroundService ao fechar/minimizar a WebView:
+      // ele continua ativo em segundo plano e só é interrompido no logout explícito (AuthContext SIGNED_OUT).
+      if (!usingPersistentNativeAndroid) {
+        nativeBackgroundGeolocation.stop().catch((err) => {
+          console.warn('[EmployeeLocationTracker] Falha ao encerrar serviço de localização:', err);
+        });
+      }
     };
   }, [userProfile?.uid, userProfile?.role]);
 

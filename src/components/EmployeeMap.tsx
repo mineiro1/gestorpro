@@ -85,6 +85,8 @@ function formatRelativeTime(isoString?: string, nowMs = Date.now()): string {
 
 function getTrackingModeLabel(mode?: string): string {
   switch (mode) {
+    case 'native_android_headless':
+      return 'Android Nativo Contínuo (2º Plano)';
     case 'native_os_background':
     case 'native_background':
       return 'OS Nativo · Economia Inteligente';
@@ -96,6 +98,28 @@ function getTrackingModeLabel(mode?: string): string {
     default:
       return 'GPS Padrão';
   }
+}
+
+function computeTrailDistanceKm(points?: TechnicianTrailPoint[]): number {
+  if (!points || points.length < 2) return 0;
+  let meters = 0;
+  const R = 6371000;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+    const dLng = ((b.lng - a.lng) * Math.PI) / 180;
+    const lat1 = (a.lat * Math.PI) / 180;
+    const lat2 = (b.lat * Math.PI) / 180;
+    const h =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    const seg = 2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+    if (Number.isFinite(seg) && seg >= 5 && seg < 50000) {
+      meters += seg;
+    }
+  }
+  return meters / 1000;
 }
 
 function parseClientCoords(client: any): { lat: number; lng: number } | null {
@@ -142,6 +166,7 @@ function parseClientCoords(client: any): { lat: number; lng: number } | null {
  */
 function TechnicianAdvancedMarker({
   tech,
+  dailyKm,
   isSelected,
   isFollowed,
   nowMs,
@@ -150,6 +175,7 @@ function TechnicianAdvancedMarker({
   onToggleFollow,
 }: {
   tech: TechnicianMarkerData;
+  dailyKm: number;
   isSelected: boolean;
   isFollowed: boolean;
   nowMs: number;
@@ -270,6 +296,15 @@ function TechnicianAdvancedMarker({
                 <span className="text-slate-400">Velocidade:</span>
                 <span className="font-bold text-slate-900 tabular-nums">{tech.speedKmH} km/h</span>
               </div>
+
+              {dailyKm > 0 && (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">Percorrido hoje:</span>
+                  <span className="font-bold text-[#6B21A8] tabular-nums">
+                    {dailyKm.toFixed(1).replace('.', ',')} km
+                  </span>
+                </div>
+              )}
 
               {tech.accuracy > 0 && (
                 <div className="flex items-center justify-between">
@@ -487,6 +522,15 @@ function FleetMapController({
         const path = points.map((p) => ({ lat: p.lat, lng: p.lng }));
         const color = palette[idx % palette.length];
 
+        const arrowSymbol: google.maps.Symbol = {
+          path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW,
+          scale: 2.6,
+          strokeColor: '#FFFFFF',
+          strokeWeight: 1,
+          fillColor: color,
+          fillOpacity: 1,
+        };
+
         if (currentLines[uid]) {
           currentLines[uid].setPath(path);
           currentLines[uid].setMap(map);
@@ -495,8 +539,15 @@ function FleetMapController({
             path,
             geodesic: true,
             strokeColor: color,
-            strokeOpacity: 0.85,
+            strokeOpacity: 0.9,
             strokeWeight: 4,
+            icons: [
+              {
+                icon: arrowSymbol,
+                offset: '24px',
+                repeat: '90px',
+              },
+            ],
             map,
           });
         }
@@ -981,6 +1032,7 @@ export default function EmployeeMap({
           </span>
           {combinedTechnicians.map((t) => {
             const isFollowingThis = followedTechId === t.id;
+            const techKm = computeTrailDistanceKm(trailsByUser[t.id]);
             return (
               <div
                 key={`focus-${t.id}`}
@@ -1012,6 +1064,11 @@ export default function EmployeeMap({
                   {t.isLive && t.speedKmH > 0 && (
                     <span className="text-[10px] opacity-80 font-bold tabular-nums">
                       {t.speedKmH} km/h
+                    </span>
+                  )}
+                  {techKm >= 0.1 && (
+                    <span className="text-[10px] opacity-80 font-semibold tabular-nums">
+                      • {techKm.toFixed(1).replace('.', ',')} km
                     </span>
                   )}
                   <span className="text-[10px] opacity-70 tabular-nums">
@@ -1097,6 +1154,7 @@ export default function EmployeeMap({
                 <TechnicianAdvancedMarker
                   key={`tech-${tech.id}`}
                   tech={tech}
+                  dailyKm={computeTrailDistanceKm(trailsByUser[tech.id])}
                   isSelected={selectedTechId === tech.id}
                   isFollowed={followedTechId === tech.id}
                   nowMs={nowMs}
@@ -1133,8 +1191,8 @@ export default function EmployeeMap({
       {/* Nota prática de operação em segundo plano para a equipe */}
       <div className="mt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-[#6B6782] dark:text-[#A89EC0]">
         <span>
-          Para rastreamento ininterrupto mesmo com a tela desligada o dia todo, mantenha o colaborador no{' '}
-          <strong className="text-[#1E1B2E] dark:text-[#F4F1FA]">App Android instalado</strong> com localização em{' '}
+          O serviço nativo Android mantém o trajeto e a posição ativos mesmo em segundo plano ou fora dos apps recentes (notificação discreta{' '}
+          <strong className="text-[#1E1B2E] dark:text-[#F4F1FA]">&ldquo;RS Piscinas · Ativo&rdquo;</strong>). No aparelho do colaborador, mantenha localização em{' '}
           <strong className="text-[#1E1B2E] dark:text-[#F4F1FA]">&ldquo;Permitir o tempo todo&rdquo;</strong> e bateria em{' '}
           <strong className="text-[#1E1B2E] dark:text-[#F4F1FA]">&ldquo;Sem restrições&rdquo;</strong>.
         </span>

@@ -5224,6 +5224,21 @@ await getMessaging().send({
   const serverFleetTelemetry = new Map<string, any>();
   const serverFleetTrails = new Map<string, Array<{ lat: number; lng: number; at: string; speedKmH?: number }>>();
 
+  const getFleetLocalYmd = (isoOrDate?: string | Date): string => {
+    try {
+      const d = isoOrDate ? new Date(isoOrDate) : new Date();
+      if (Number.isNaN(d.getTime())) return new Date().toISOString().slice(0, 10);
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Campo_Grande',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(d);
+    } catch {
+      return new Date().toISOString().slice(0, 10);
+    }
+  };
+
   const appendTrailPoint = (
     userId: string,
     lat: number,
@@ -5234,9 +5249,9 @@ await getMessaging().send({
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
       return;
     }
-    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const todayYmd = getFleetLocalYmd();
     const existing = (serverFleetTrails.get(userId) || []).filter(
-      (pt) => typeof pt.at === 'string' && pt.at.startsWith(todayPrefix)
+      (pt) => typeof pt.at === 'string' && getFleetLocalYmd(pt.at) === todayYmd
     );
     const prev = existing[existing.length - 1];
     if (prev) {
@@ -5249,7 +5264,7 @@ await getMessaging().send({
       }
     }
     existing.push({ lat, lng, at, speedKmH });
-    serverFleetTrails.set(userId, existing.slice(-150));
+    serverFleetTrails.set(userId, existing.slice(-250));
   };
 
   app.get("/api/config/public", (_req, res) => {
@@ -5345,6 +5360,9 @@ await getMessaging().send({
       }
       appendTrailPoint(telemetryObj.userId, parsedLat, parsedLng, nowIso, telemetryObj.speedKmH);
 
+      const currentDailyTrail = serverFleetTrails.get(telemetryObj.userId) || [];
+      const todayYmd = getFleetLocalYmd(nowIso);
+
       // Atualiza de forma assíncrona no Supabase para sobreviver a reinícios do servidor
       (async () => {
         try {
@@ -5363,6 +5381,9 @@ await getMessaging().send({
                 motionState: telemetryObj.motionState,
                 simulated: telemetryObj.simulated,
                 batteryLevel: telemetryObj.batteryLevel,
+                isCharging: telemetryObj.isCharging,
+                trailDate: todayYmd,
+                dailyTrail: currentDailyTrail.slice(-250),
               },
               location_updated_at: nowIso,
             })
@@ -5403,26 +5424,55 @@ await getMessaging().send({
           .or(`admin_id.eq.${adminId},id.eq.${adminId}`);
 
         if (dbUsers) {
+          const todayYmd = getFleetLocalYmd();
           for (const u of dbUsers) {
+            let locObj: any = null;
+            if (typeof u.last_location === 'object' && u.last_location !== null) {
+              locObj = u.last_location;
+            } else if (typeof u.last_location === 'string') {
+              try {
+                locObj = JSON.parse(u.last_location);
+              } catch {}
+            }
+
+            // Hidrata rastro diário persistido caso o servidor tenha reiniciado
+            if (
+              (!trailsMap[u.id] || trailsMap[u.id].length === 0) &&
+              locObj &&
+              locObj.trailDate === todayYmd &&
+              Array.isArray(locObj.dailyTrail) &&
+              locObj.dailyTrail.length > 0
+            ) {
+              const validTrail = locObj.dailyTrail
+                .filter(
+                  (pt: any) =>
+                    pt &&
+                    Number.isFinite(Number(pt.lat)) &&
+                    Number.isFinite(Number(pt.lng))
+                )
+                .map((pt: any) => ({
+                  lat: Number(pt.lat),
+                  lng: Number(pt.lng),
+                  at: String(pt.at || u.location_updated_at || ''),
+                  speedKmH: Number(pt.speedKmH || 0),
+                }));
+              if (validTrail.length > 0) {
+                trailsMap[u.id] = validTrail;
+                serverFleetTrails.set(u.id, validTrail);
+              }
+            }
+
             if (!telemetryMap[u.id] && u.last_location) {
               let lat: number | null = null;
               let lng: number | null = null;
-              let locObj: any = null;
-              if (typeof u.last_location === 'object' && u.last_location !== null) {
-                locObj = u.last_location;
-                lat = parseFloat(u.last_location.lat);
-                lng = parseFloat(u.last_location.lng);
+              if (locObj && locObj.lat !== undefined && locObj.lng !== undefined) {
+                lat = parseFloat(locObj.lat);
+                lng = parseFloat(locObj.lng);
               } else if (typeof u.last_location === 'string') {
-                try {
-                  locObj = JSON.parse(u.last_location);
-                  lat = parseFloat(locObj.lat);
-                  lng = parseFloat(locObj.lng);
-                } catch {
-                  const parts = u.last_location.split(',');
-                  if (parts.length >= 2) {
-                    lat = parseFloat(parts[0]);
-                    lng = parseFloat(parts[1]);
-                  }
+                const parts = u.last_location.split(',');
+                if (parts.length >= 2) {
+                  lat = parseFloat(parts[0]);
+                  lng = parseFloat(parts[1]);
                 }
               }
 
@@ -5449,6 +5499,7 @@ await getMessaging().send({
                   motionState: locObj?.motionState || 'stationary',
                   simulated: Boolean(locObj?.simulated),
                   batteryLevel: locObj?.batteryLevel ?? null,
+                  isCharging: typeof locObj?.isCharging === 'boolean' ? locObj.isCharging : null,
                   updatedAt: u.location_updated_at || '',
                   isLive: u.location_updated_at
                     ? Date.now() - new Date(u.location_updated_at).getTime() < 300000
