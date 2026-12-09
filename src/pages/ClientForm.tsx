@@ -19,7 +19,6 @@ import {
   searchCepByStreet,
 } from '../lib/nfseApi';
 import { toast } from '../lib/feedbackBus';
-import { geocodeAndSaveSingleClient } from '../lib/clientGeocoding';
 
 const DAYS_OF_WEEK = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
 
@@ -340,25 +339,6 @@ export default function ClientForm() {
         await saveClientPoolPreference(clientIdToSave, chlorineFree);
       } catch (poolPrefErr) {
         console.warn('[ClientForm] Falha ao salvar preferência de tratamento sem cloro:', poolPrefErr);
-      }
-      if (finalAddressLine) {
-        try {
-          await Promise.race([
-            geocodeAndSaveSingleClient({
-              id: clientIdToSave,
-              address: finalAddressLine,
-              street: fiscalAddress.logradouro.trim() || undefined,
-              street_number: fiscalAddress.numero.trim() || undefined,
-              neighborhood: fiscalAddress.bairro.trim() || undefined,
-              city: fiscalAddress.cidade.trim() || undefined,
-              state: fiscalAddress.uf.trim().toUpperCase() || undefined,
-              zip: cleanCepDigits || undefined,
-            }),
-            new Promise((resolve) => setTimeout(resolve, 3500)),
-          ]);
-        } catch (geoErr) {
-          console.warn('[ClientForm] Falha ao atualizar coordenadas do endereço no mapa:', geoErr);
-        }
       }
     };
 

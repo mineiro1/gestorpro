@@ -18,13 +18,6 @@ import {
 } from '../lib/fleetRealtime';
 import type { TrackingMode } from '../lib/backgroundGeolocationService';
 import {
-  buildClientGeocodeSignature,
-  CachedClientGeocode,
-  geocodeClientsBatch,
-  isCachedGeocodeValid,
-  readLocalGeocodeCache,
-} from '../lib/clientGeocoding';
-import {
   Navigation,
   Radio,
   Clock,
@@ -129,10 +122,8 @@ function computeTrailDistanceKm(points?: TechnicianTrailPoint[]): number {
   return meters / 1000;
 }
 
-function parseClientCoords(client: any): { lat: number; lng: number; formattedAddress?: string } | null {
+function parseClientCoords(client: any): { lat: number; lng: number } | null {
   if (!client) return null;
-  const currentSignature = buildClientGeocodeSignature(client);
-
   if (client.lat && client.lng && !Number.isNaN(Number(client.lat)) && !Number.isNaN(Number(client.lng))) {
     return { lat: Number(client.lat), lng: Number(client.lng) };
   }
@@ -148,38 +139,14 @@ function parseClientCoords(client: any): { lat: number; lng: number; formattedAd
     if (typeof client.location === 'object' && client.location.lat && client.location.lng) {
       const lat = parseFloat(client.location.lat);
       const lng = parseFloat(client.location.lng);
-      if (!Number.isNaN(lat) && !Number.isNaN(lng)) {
-        // Se houver assinatura de endereço gravada e o endereço mudou ou expirou (>29 dias), invalida para re-geocodificar
-        if (client.location.addressSignature && currentSignature) {
-          if (!isCachedGeocodeValid(client.location as CachedClientGeocode, currentSignature)) {
-            return null;
-          }
-        }
-        return {
-          lat,
-          lng,
-          formattedAddress:
-            typeof client.location.formattedAddress === 'string' ? client.location.formattedAddress : undefined,
-        };
-      }
+      if (!Number.isNaN(lat) && !Number.isNaN(lng)) return { lat, lng };
     } else if (typeof client.location === 'string') {
       try {
         const parsed = JSON.parse(client.location);
         if (parsed && parsed.lat && parsed.lng) {
           const lat = parseFloat(parsed.lat);
           const lng = parseFloat(parsed.lng);
-          if (!Number.isNaN(lat) && !Number.isNaN(lng)) {
-            if (parsed.addressSignature && currentSignature) {
-              if (!isCachedGeocodeValid(parsed as CachedClientGeocode, currentSignature)) {
-                return null;
-              }
-            }
-            return {
-              lat,
-              lng,
-              formattedAddress: typeof parsed.formattedAddress === 'string' ? parsed.formattedAddress : undefined,
-            };
-          }
+          if (!Number.isNaN(lat) && !Number.isNaN(lng)) return { lat, lng };
         }
       } catch {
         const parts = client.location.split(',');
@@ -714,12 +681,6 @@ export default function EmployeeMap({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [mapsApiKey, setMapsApiKey] = useState<string>(BUILD_GOOGLE_MAPS_API_KEY);
   const [isLoadingMapsConfig, setIsLoadingMapsConfig] = useState<boolean>(!BUILD_GOOGLE_MAPS_API_KEY);
-  const [geocodedByClient, setGeocodedByClient] = useState<Record<string, CachedClientGeocode>>(() =>
-    readLocalGeocodeCache()
-  );
-  const [isGeocodingClients, setIsGeocodingClients] = useState(false);
-  const [geocodeErrorNotice, setGeocodeErrorNotice] = useState<string | null>(null);
-  const attemptedGeocodeKeysRef = useRef<Set<string>>(new Set());
 
   const companyAdminId = isAdmin ? userProfile?.uid : userProfile?.adminId || userProfile?.uid;
 
@@ -880,116 +841,22 @@ export default function EmployeeMap({
     });
   }, [liveTechnicians, httpTechnicians, nowMs]);
 
-  const syncClientsGeocoding = useCallback(
-    async (forceRefresh = false, retryFailed = false) => {
-      if (!clients || clients.length === 0) return;
-      if (forceRefresh || retryFailed) {
-        attemptedGeocodeKeysRef.current.clear();
-      }
-
-      const localCache = readLocalGeocodeCache();
-      const missingOrChanged = clients.filter((c) => {
-        if (!c?.id) return false;
-        const clientId = String(c.id);
-        const sig = buildClientGeocodeSignature(c);
-        if (!sig) return false;
-
-        const attemptKey = `${clientId}::${sig}`;
-        if (!forceRefresh && attemptedGeocodeKeysRef.current.has(attemptKey)) {
-          return false;
-        }
-
-        if (!forceRefresh) {
-          const cachedState = geocodedByClient[clientId] || localCache[clientId];
-          if (isCachedGeocodeValid(cachedState, sig)) {
-            return false;
-          }
-          if (parseClientCoords(c)) {
-            return false;
-          }
-        }
-        return true;
-      });
-
-      if (missingOrChanged.length === 0) return;
-
-      missingOrChanged.forEach((c) => {
-        const sig = buildClientGeocodeSignature(c);
-        if (sig) attemptedGeocodeKeysRef.current.add(`${String(c.id)}::${sig}`);
-      });
-
-      setIsGeocodingClients(true);
-      setGeocodeErrorNotice(null);
-      try {
-        const { results, errorCode, errorMessage } = await geocodeClientsBatch(missingOrChanged, {
-          forceRefresh,
-        });
-
-        if (Object.keys(results).length > 0) {
-          setGeocodedByClient((prev) => ({ ...prev, ...results }));
-          setFitTrigger((v) => v + 1);
-        }
-
-        if (errorCode === 'GEOCODING_API_DENIED') {
-          setGeocodeErrorNotice(
-            'Não foi possível localizar os endereços automaticamente: habilite a "Geocoding API" na sua chave do Google Cloud Console.'
-          );
-        } else if (errorCode === 'OVER_QUERY_LIMIT') {
-          setGeocodeErrorNotice(
-            'Limite temporário de consultas da API de localização atingido. Clique em Atualizar para tentar novamente.'
-          );
-        } else if (errorCode && errorMessage && Object.keys(results).length === 0) {
-          setGeocodeErrorNotice(errorMessage);
-        }
-      } catch {
-        // Permite tentar novamente no próximo clique em Atualizar
-        missingOrChanged.forEach((c) => {
-          const sig = buildClientGeocodeSignature(c);
-          if (sig) attemptedGeocodeKeysRef.current.delete(`${String(c.id)}::${sig}`);
-        });
-      } finally {
-        setIsGeocodingClients(false);
-      }
-    },
-    [clients, geocodedByClient]
-  );
-
-  // Geocodifica automaticamente endereços sem coordenadas ou alterados
-  useEffect(() => {
-    if (!clients || clients.length === 0) return;
-    syncClientsGeocoding(false);
-  }, [clients, syncClientsGeocoding]);
-
   const activeClients = useMemo<ParsedClientPoint[]>(() => {
     return clients
       .map((c) => {
-        const clientId = String(c.id);
-        const sig = buildClientGeocodeSignature(c);
-        const cached = geocodedByClient[clientId];
-
-        if (cached && sig && isCachedGeocodeValid(cached, sig)) {
-          return {
-            id: clientId,
-            name: c.name || 'Cliente',
-            address: c.address || cached.formattedAddress || '',
-            lat: cached.lat,
-            lng: cached.lng,
-          };
-        }
-
         const coords = parseClientCoords(c);
         return coords
           ? {
-              id: clientId,
+              id: String(c.id),
               name: c.name || 'Cliente',
-              address: c.address || coords.formattedAddress || '',
+              address: c.address || '',
               lat: coords.lat,
               lng: coords.lng,
             }
           : null;
       })
       .filter(Boolean) as ParsedClientPoint[];
-  }, [clients, geocodedByClient]);
+  }, [clients]);
 
   // Centraliza no cliente quando destacado pela página de Rotas
   useEffect(() => {
@@ -1057,39 +924,23 @@ export default function EmployeeMap({
 
           <div
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F5F4F9] dark:bg-[#241B38] text-[#4B4463] dark:text-[#C4B8DC] text-xs font-semibold border border-[#E6E2F0] dark:border-[#342850] tabular-nums"
-            title="Piscinas localizadas automaticamente no mapa a partir do endereço cadastrado."
+            title="Quantidade de piscinas desta rota com coordenadas GPS registradas nas visitas."
           >
-            {isGeocodingClients ? (
-              <RefreshCw size={13} className="animate-spin text-[#6B21A8] dark:text-purple-400" />
-            ) : (
-              <MapPin size={13} className="text-[#6B21A8] dark:text-purple-400" />
-            )}
-            {isGeocodingClients
-              ? `Localizando (${activeClients.length}/${clients.length})...`
-              : `${activeClients.length}/${clients.length} piscinas`}
+            <MapPin size={13} className="text-[#6B21A8] dark:text-purple-400" />
+            {activeClients.length}/{clients.length} piscinas
           </div>
 
           <button
             type="button"
-            onClick={() => {
-              fetchTelemetry(true);
-              syncClientsGeocoding(false, true);
-            }}
+            onClick={() => fetchTelemetry(true)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#241B38] hover:bg-slate-50 dark:hover:bg-[#2E2346] text-[#1E1B2E] dark:text-[#F4F1FA] text-xs font-semibold border border-[#E6E2F0] dark:border-[#342850] transition-colors cursor-pointer"
-            title="Atualizar posição da frota e sincronizar endereços no mapa"
+            title="Forçar sincronização da posição da frota"
           >
-            <RefreshCw size={13} className={(isRefreshing || isGeocodingClients) ? 'animate-spin text-[#6B21A8]' : ''} />
+            <RefreshCw size={13} className={isRefreshing ? 'animate-spin text-[#6B21A8]' : ''} />
             Atualizar
           </button>
         </div>
       </div>
-
-      {geocodeErrorNotice && (
-        <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
-          <AlertTriangle size={15} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-          <span>{geocodeErrorNotice}</span>
-        </div>
-      )}
 
       {/* Barra de Ferramentas do Google Maps (Camadas, Trânsito, Rastro e Enquadramento) */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-[#E6E2F0] dark:border-[#2E2447]">
