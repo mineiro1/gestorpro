@@ -2351,8 +2351,8 @@ export default function RoutesPage() {
               if (insertedList && insertedList.length > 0) recordedVisitId = insertedList[0].id;
             }
 
-            // Atualiza permanentemente a localização GPS da piscina no cadastro do cliente
-            if (locationData && locationData.lat && locationData.lng) {
+            // Atualiza a localização GPS da piscina apenas se o cliente ainda não possuir coordenadas salvas
+            if (!targetClient.location && locationData && locationData.lat && locationData.lng) {
               (async () => {
                 try {
                   await supabase

@@ -19,6 +19,7 @@ ALTER TABLE public.clients ADD COLUMN IF NOT EXISTS street text;
 ALTER TABLE public.clients ADD COLUMN IF NOT EXISTS street_number text;
 ALTER TABLE public.clients ADD COLUMN IF NOT EXISTS complement text;
 ALTER TABLE public.clients ADD COLUMN IF NOT EXISTS neighborhood text;
+ALTER TABLE public.clients ADD COLUMN IF NOT EXISTS location text;
 ALTER TABLE public.clients ADD COLUMN IF NOT EXISTS chlorine_free boolean NOT NULL DEFAULT false;
 
 CREATE INDEX IF NOT EXISTS idx_clients_chlorine_free ON public.clients(admin_id, chlorine_free);

@@ -3485,6 +3485,51 @@ export function registerNfseRoutes(app: Express, supabaseAdmin: SupabaseClient):
     }
   });
 
+  // Serialização por empresa para evitar concorrência no mesmo número de DPS (E0014)
+  const adminEmitLocks = new Map<string, Promise<void>>();
+  const withAdminEmitLock = async <T,>(adminId: string, task: () => Promise<T>): Promise<T> => {
+    const previous = adminEmitLocks.get(adminId) || Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const nextChain = previous.then(() => gate);
+    adminEmitLocks.set(adminId, nextChain);
+    await previous;
+    try {
+      return await task();
+    } finally {
+      release();
+      if (adminEmitLocks.get(adminId) === nextChain) {
+        adminEmitLocks.delete(adminId);
+      }
+    }
+  };
+
+  const normalizeDpsSerieKey = (serie: string | number | undefined): string => {
+    const cleaned = String(serie ?? '').trim().replace(/^0+/, '');
+    return cleaned || '0';
+  };
+
+  const computeMinNextDpsFromLedger = (
+    ledger: NfseInvoiceRecord[],
+    env: NfseEnvironment,
+    serieDps: string
+  ): number => {
+    const targetSerie = normalizeDpsSerieKey(serieDps);
+    let maxUsed = 0;
+    for (const inv of ledger) {
+      if (!inv || inv.environment !== env) continue;
+      if (inv.status === 'erro') continue;
+      if (normalizeDpsSerieKey(inv.serieDps) !== targetSerie) continue;
+      const num = Number(inv.numeroDps || 0);
+      if (Number.isFinite(num) && num > maxUsed) {
+        maxUsed = Math.floor(num);
+      }
+    }
+    return maxUsed > 0 ? maxUsed + 1 : 1;
+  };
+
   // 4. POST Emit NFS-e directly via Government SEFIN Nacional API
   app.post('/api/nfse/emit', async (req: Request, res: Response) => {
     try {
@@ -3493,6 +3538,7 @@ export function registerNfseRoutes(app: Express, supabaseAdmin: SupabaseClient):
       if (actor.role !== 'admin' && actor.role !== 'manager') {
         return res.status(403).json({ error: 'Sem permissão para emitir notas fiscais.' });
       }
+      return await withAdminEmitLock(actor.adminId, async () => {
 
       const {
         clientId,
@@ -3617,7 +3663,35 @@ export function registerNfseRoutes(app: Express, supabaseAdmin: SupabaseClient):
 
       const env = config.environment;
       const serieDps = env === 'producao' ? config.serieDpsProducao : config.serieDpsHomologacao;
-      const numeroDps = env === 'producao' ? config.proximoNumeroDpsProducao : config.proximoNumeroDpsHomologacao;
+      const configuredNextDps =
+        env === 'producao' ? config.proximoNumeroDpsProducao : config.proximoNumeroDpsHomologacao;
+
+      // Sincroniza piso mínimo de DPS com notas já autorizadas/importadas da mesma série para evitar E0014
+      const preEmitLedger = await loadInvoiceLedger(supabaseAdmin, actor.adminId);
+      const ledgerMinNextDps = computeMinNextDpsFromLedger(preEmitLedger, env, serieDps);
+      let numeroDps = Math.max(1, configuredNextDps || 1, ledgerMinNextDps);
+
+      const persistNextDpsCounter = async (nextVal: number) => {
+        const safeNext = Math.max(1, Math.floor(nextVal));
+        if (env === 'producao') {
+          if (config.proximoNumeroDpsProducao !== safeNext) {
+            config.proximoNumeroDpsProducao = safeNext;
+            await saveFiscalConfig(supabaseAdmin, actor.adminId, config);
+          }
+        } else {
+          if (config.proximoNumeroDpsHomologacao !== safeNext) {
+            config.proximoNumeroDpsHomologacao = safeNext;
+            await saveFiscalConfig(supabaseAdmin, actor.adminId, config);
+          }
+        }
+      };
+
+      if (numeroDps > (configuredNextDps || 1)) {
+        console.info(
+          `[NFS-e POST /emit] Contador DPS ajustado automaticamente de ${configuredNextDps} para ${numeroDps} (série ${serieDps}) com base nas notas já existentes.`
+        );
+        await persistNextDpsCounter(numeroDps);
+      }
 
       const todayIso = formatCampoGrandeDateToday();
       const monthNum = parseInt(String(refMonth || ''), 10) || parseInt(todayIso.slice(5, 7), 10);
@@ -3628,40 +3702,33 @@ export function registerNfseRoutes(app: Express, supabaseAdmin: SupabaseClient):
         String(description || '').trim() ||
         `${config.descricaoPadrao} - Competência ${competencia}`;
 
-      const baseDpsParams: BuildDpsParams = {
-        config,
-        numeroDps,
-        serieDps,
-        valor: numericAmount,
-        dataCompetencia: todayIso,
-        descricaoServico,
-        tomador: {
-          nome: targetClient.name,
-          documento: targetClient.cpf_cnpj,
-          telefone: targetClient.phone,
-          email: targetClient.email,
-          endereco: targetFiscalAddress,
-        },
-      };
-
       const sefinHost = ALLOWED_NFSE_HOSTS[env].sefin;
 
       let activeNt009Layout = true;
+      let omitTomadorAddressForEmission = false;
 
-      const transmitDps = async (useNt009Layout: boolean, omitTomadorAddress = false) => {
-        const { signedXml } = buildSignedDpsXml(
-          {
-            ...baseDpsParams,
-            useNt009Layout,
-            tomador: baseDpsParams.tomador
-              ? {
-                  ...baseDpsParams.tomador,
-                  endereco: omitTomadorAddress ? null : baseDpsParams.tomador.endereco,
-                }
-              : undefined,
+      const transmitDps = async (
+        candidateNumeroDps: number,
+        useNt009Layout: boolean,
+        omitTomadorAddress = false
+      ) => {
+        const dpsParams: BuildDpsParams = {
+          config,
+          numeroDps: candidateNumeroDps,
+          serieDps,
+          valor: numericAmount,
+          dataCompetencia: todayIso,
+          descricaoServico,
+          useNt009Layout,
+          tomador: {
+            nome: targetClient.name,
+            documento: targetClient.cpf_cnpj,
+            telefone: targetClient.phone,
+            email: targetClient.email,
+            endereco: omitTomadorAddress ? null : targetFiscalAddress,
           },
-          certBundle
-        );
+        };
+        const { signedXml } = buildSignedDpsXml(dpsParams, certBundle);
         const dpsXmlGZipB64 = zlib.gzipSync(Buffer.from(signedXml, 'utf-8')).toString('base64');
         return mtlsGovernmentRequest({
           hostname: sefinHost,
@@ -3675,44 +3742,68 @@ export function registerNfseRoutes(app: Express, supabaseAdmin: SupabaseClient):
         });
       };
 
-      let sefinRes = await transmitDps(activeNt009Layout, false);
+      // Passos de auto-recuperação para [E0014]/[E0015] (DPS já utilizada anteriormente no Portal Nacional ou outro emissor)
+      const E0014_STEP_PROGRESSION = [1, 1, 1, 1, 1, 5, 10, 25, 50, 100, 250, 500];
+      let sefinRes = await transmitDps(numeroDps, activeNt009Layout, omitTomadorAddressForEmission);
       let responseText = sefinRes.body.toString('utf-8');
 
-      // Automatic compatibility fallback if environment has not yet switched to NT 009 schema
-      if (
-        sefinRes.statusCode >= 400 &&
-        /E1235/i.test(responseText) &&
-        /invalid child element\s+'(finNFSe|indDest)'/i.test(responseText)
-      ) {
-        activeNt009Layout = false;
-        sefinRes = await transmitDps(activeNt009Layout, false);
-        responseText = sefinRes.body.toString('utf-8');
-      }
-
-      // Automatic fallback for E0244 / E0245 / E0246:
-      // Quando o município registrado no CPF/CNPJ na Receita Federal diverge do endereço onde está a piscina,
-      // a SEFIN Nacional rejeita se <toma><end> for enviado, mas autoriza normalmente omitindo <toma><end> (bloco opcional no XSD).
-      if (
-        sefinRes.statusCode >= 400 &&
-        baseDpsParams.tomador?.endereco &&
-        /\bE024[456]\b|c[oó]digo do munic[ií]pio informado na DPS para o endere[çc]o do tomador/i.test(responseText)
-      ) {
-        console.info(
-          `[NFS-e POST /emit] Rejeição E0244/E0245/E0246 (município do tomador divergente na RFB) para ${targetClient.name}. Reenviando automaticamente sem o bloco opcional <toma><end>.`
-        );
-        sefinRes = await transmitDps(activeNt009Layout, true);
-        responseText = sefinRes.body.toString('utf-8');
-      }
-
-      // Advance DPS counter whenever government processed the DPS number (accepted or duplicate)
-      const isDuplicateDps = /duplicid|j[aá] existe|E0014|E0015/i.test(responseText);
-      if ((sefinRes.statusCode >= 200 && sefinRes.statusCode < 300) || isDuplicateDps) {
-        if (env === 'producao') {
-          config.proximoNumeroDpsProducao = numeroDps + 1;
-        } else {
-          config.proximoNumeroDpsHomologacao = numeroDps + 1;
+      for (let retryIdx = 0; retryIdx <= E0014_STEP_PROGRESSION.length; retryIdx++) {
+        // Automatic compatibility fallback if environment has not yet switched to NT 009 schema
+        if (
+          sefinRes.statusCode >= 400 &&
+          activeNt009Layout &&
+          /E1235/i.test(responseText) &&
+          /invalid child element\s+'(finNFSe|indDest)'/i.test(responseText)
+        ) {
+          activeNt009Layout = false;
+          sefinRes = await transmitDps(numeroDps, activeNt009Layout, omitTomadorAddressForEmission);
+          responseText = sefinRes.body.toString('utf-8');
         }
-        await saveFiscalConfig(supabaseAdmin, actor.adminId, config);
+
+        // Automatic fallback for E0244 / E0245 / E0246:
+        // Quando o município registrado no CPF/CNPJ na Receita Federal diverge do endereço onde está a piscina,
+        // a SEFIN Nacional rejeita se <toma><end> for enviado, mas autoriza normalmente omitindo <toma><end> (bloco opcional no XSD).
+        if (
+          sefinRes.statusCode >= 400 &&
+          !omitTomadorAddressForEmission &&
+          targetFiscalAddress &&
+          /\bE024[456]\b|c[oó]digo do munic[ií]pio informado na DPS para o endere[çc]o do tomador/i.test(responseText)
+        ) {
+          console.info(
+            `[NFS-e POST /emit] Rejeição E0244/E0245/E0246 (município do tomador divergente na RFB) para ${targetClient.name}. Reenviando automaticamente sem o bloco opcional <toma><end>.`
+          );
+          omitTomadorAddressForEmission = true;
+          sefinRes = await transmitDps(numeroDps, activeNt009Layout, omitTomadorAddressForEmission);
+          responseText = sefinRes.body.toString('utf-8');
+        }
+
+        const isDuplicateDps =
+          sefinRes.statusCode >= 400 &&
+          /duplicid|j[aá] existe|\bE0014\b|\bE0015\b/i.test(responseText);
+
+        if (!isDuplicateDps) {
+          break;
+        }
+
+        const step = E0014_STEP_PROGRESSION[retryIdx];
+        const nextCandidate = numeroDps + (step || 1);
+        await persistNextDpsCounter(nextCandidate);
+
+        if (retryIdx >= E0014_STEP_PROGRESSION.length) {
+          break;
+        }
+
+        console.info(
+          `[NFS-e POST /emit] Rejeição E0014/E0015 na DPS ${numeroDps} (série ${serieDps}). Avançando automaticamente para DPS ${nextCandidate} (tentativa ${retryIdx + 1}/${E0014_STEP_PROGRESSION.length}).`
+        );
+        numeroDps = nextCandidate;
+        sefinRes = await transmitDps(numeroDps, activeNt009Layout, omitTomadorAddressForEmission);
+        responseText = sefinRes.body.toString('utf-8');
+      }
+
+      // Advance DPS counter whenever government accepted the DPS number
+      if (sefinRes.statusCode >= 200 && sefinRes.statusCode < 300) {
+        await persistNextDpsCounter(numeroDps + 1);
       }
 
       if (sefinRes.statusCode < 200 || sefinRes.statusCode >= 300) {
@@ -3889,6 +3980,7 @@ export function registerNfseRoutes(app: Express, supabaseAdmin: SupabaseClient):
         success: true,
         invoice: newRecord,
       });
+      }); // fim withAdminEmitLock
     } catch (err: any) {
       console.error('[NFS-e POST /emit] Erro:', err);
       return res.status(500).json({
@@ -4676,11 +4768,15 @@ export function registerNfseRoutes(app: Express, supabaseAdmin: SupabaseClient):
         }
       }
 
-      // Persiste o último NSU sincronizado e a data da última sincronização
+      // Persiste o último NSU sincronizado, ajusta próximo número de DPS conforme notas importadas e registra data
+      const activeSyncSerie = env === 'producao' ? config.serieDpsProducao : config.serieDpsHomologacao;
+      const syncedMinNextDps = computeMinNextDpsFromLedger(ledger, env, activeSyncSerie);
       if (env === 'producao') {
         config.lastAdnNsuProducao = highestNsu;
+        config.proximoNumeroDpsProducao = Math.max(config.proximoNumeroDpsProducao || 1, syncedMinNextDps);
       } else {
         config.lastAdnNsuHomologacao = highestNsu;
+        config.proximoNumeroDpsHomologacao = Math.max(config.proximoNumeroDpsHomologacao || 1, syncedMinNextDps);
       }
       config.lastAdnSyncAt = new Date().toISOString();
       await saveFiscalConfig(supabaseAdmin, actor.adminId, config);
