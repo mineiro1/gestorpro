@@ -378,11 +378,27 @@ async function requestNfsePdfTicket(
  */
 function buildExternalTriggerUrl(relativePath: string, forceAlternateHost: boolean): string {
   const cleanPath = relativePath.startsWith('/') ? relativePath : `/${relativePath}`;
+  const apiBase = (import.meta.env.VITE_API_BASE_URL || PROD_API_BASE_URL).replace(/\/$/, '');
+
   if (typeof window === 'undefined') {
-    return `${PROD_API_BASE_URL}${cleanPath}`;
+    return `${apiBase}${cleanPath}`;
   }
 
   const currentHost = window.location.hostname.toLowerCase();
+  const currentPort = window.location.port;
+  const isCapacitorBundledHost =
+    (currentHost === 'localhost' || currentHost === '127.0.0.1') &&
+    (Capacitor.isNativePlatform() ||
+      window.location.protocol === 'capacitor:' ||
+      currentPort !== '3000');
+
+  // No APK Android com assets empacotados (https://localhost), não existe servidor Express em localhost.
+  // Apontar para o domínio real (https://rspiscinas.app.br) resolve o download no backend oficial e,
+  // por ser um host externo a localhost, faz o Capacitor abrir o Chrome / Gerenciador de Downloads via Intent.
+  if (isCapacitorBundledHost) {
+    return `${apiBase}${cleanPath}`;
+  }
+
   if (forceAlternateHost) {
     if (currentHost === 'rspiscinas.app.br') {
       return `https://www.rspiscinas.app.br${cleanPath}`;
