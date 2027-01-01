@@ -30,9 +30,12 @@ import NfseEmitPromptModal, { type NfsePromptTarget } from '../components/NfseEm
 import { getApiUrl } from '../lib/apiConfig';
 import { getAuthHeaders } from '../lib/authFetch';
 import { getLocalDateYMD } from '../lib/visitGeofenceService';
+import { fleetRealtimeService } from '../lib/fleetRealtime';
 import {
   buildLiveOperationsSnapshot,
+  extractTelemetryAndTrailsFromUsers,
   loadLiveOpsThresholds,
+  mergeTelemetryMaps,
   type FleetTelemetryEntry,
   type FleetTrailPoint,
   type LiveOperationsSnapshot,
@@ -753,43 +756,84 @@ export default function Dashboard() {
 
       const authHeaders = await getAuthHeaders();
 
-      const [employeesRes, clientsRes, visitsRes, oneOffRes, fleetRes] = await Promise.all([
+      const [employeesRes, clientsRes, visitsByTimeRes, visitsByDateRes, visitsByCreatedRes, oneOffRes, fleetRes] = await Promise.all([
         supabase
           .from('users')
-          .select('id, name, phone, role, active')
-          .or(`id.eq.${currentAdminId},admin_id.eq.${currentAdminId}`)
-          .in('role', ['employee', 'admin', 'manager']),
+          .select('*')
+          .or(`id.eq.${currentAdminId},admin_id.eq.${currentAdminId}`),
         supabase
           .from('clients')
-          .select('id, name, address, phone, local_phone, active, employee_id, visit_days, extra_visits, latitude, longitude, coordinates')
+          .select('*')
           .eq('admin_id', currentAdminId),
         supabase
           .from('visits')
-          .select('id, client_id, employee_id, date, observations, arrived_at, finished_at, duration_minutes')
+          .select('*')
+          .eq('admin_id', currentAdminId)
+          .eq('time', todayYmd),
+        supabase
+          .from('visits')
+          .select('*')
           .eq('admin_id', currentAdminId)
           .gte('date', startIso)
           .lte('date', endIso),
         supabase
-          .from('oneoffjobs')
-          .select('id, client_name, address, phone, employee_id, scheduled_date, status, latitude, longitude')
+          .from('visits')
+          .select('*')
           .eq('admin_id', currentAdminId)
-          .eq('scheduled_date', todayYmd),
-        fetch(getApiUrl(`/api/fleet/telemetry?adminId=${encodeURIComponent(currentAdminId)}`), {
+          .gte('created_at', startIso)
+          .lte('created_at', endIso),
+        supabase
+          .from('oneoffjobs')
+          .select('*')
+          .eq('admin_id', currentAdminId),
+        fetch(getApiUrl('/api/fleet/telemetry'), {
           headers: authHeaders,
         })
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
       ]);
 
-      const employees = (employeesRes.data || []).filter((u: any) => u.active !== false);
-      const telemetryByEmployee: Record<string, FleetTelemetryEntry> = fleetRes?.telemetry || {};
-      const trailsByEmployee: Record<string, FleetTrailPoint[]> = fleetRes?.trails || {};
+      const employees = (employeesRes.data || []).filter(
+        (u: any) => u.active !== false && (u.role === 'employee' || u.role === 'admin' || u.role === 'manager')
+      );
+      if (userProfile?.uid && !employees.some((u: any) => String(u.id) === String(userProfile.uid))) {
+        employees.push({
+          id: userProfile.uid,
+          name: userProfile.name || 'Administrador',
+          role: userProfile.role || 'admin',
+        });
+      }
+
+      const visitMap = new Map<string, any>();
+      for (const v of [
+        ...(visitsByTimeRes.data || []),
+        ...(visitsByDateRes.data || []),
+        ...(visitsByCreatedRes.data || []),
+      ]) {
+        if (v?.id) visitMap.set(String(v.id), v);
+      }
+
+      const fromUsers = extractTelemetryAndTrailsFromUsers(employees, todayYmd);
+      const presenceState = fleetRealtimeService.getPresenceState();
+      const telemetryByEmployee: Record<string, FleetTelemetryEntry> = mergeTelemetryMaps(
+        fromUsers.telemetryByEmployee,
+        fleetRes?.telemetry,
+        presenceState
+      );
+      const trailsByEmployee: Record<string, FleetTrailPoint[]> = { ...fromUsers.trailsByEmployee };
+      if (fleetRes?.trails && typeof fleetRes.trails === 'object') {
+        for (const [uid, pts] of Object.entries(fleetRes.trails)) {
+          if (Array.isArray(pts) && pts.length >= (trailsByEmployee[uid]?.length || 0)) {
+            trailsByEmployee[uid] = pts as FleetTrailPoint[];
+          }
+        }
+      }
 
       const snapshot = buildLiveOperationsSnapshot({
         routeDate: todayYmd,
         employees,
-        clients: clientsRes.data || [],
-        visits: visitsRes.data || [],
+        clients: (clientsRes.data || []).filter((c: any) => c.active !== false),
+        visits: Array.from(visitMap.values()),
         oneOffJobs: oneOffRes.data || [],
         telemetryByEmployee,
         trailsByEmployee,

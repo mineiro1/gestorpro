@@ -3420,5 +3420,401 @@ app.all(['/api/webhook/wame', '/webhook/wame', '/api/webhook/meta', '/webhook/me
   return res.status(200).send("EVENT_RECEIVED");
 });
 
+// --- 7. TELEMETRIA GPS DA FROTA E RASTRO DIÁRIO ---
+
+const vercelFleetTelemetry = new Map();
+const vercelFleetTrails = new Map();
+
+function getFleetLocalYmdJs(isoOrDate) {
+  try {
+    const d = isoOrDate ? new Date(isoOrDate) : new Date();
+    if (Number.isNaN(d.getTime())) return new Date().toISOString().slice(0, 10);
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Campo_Grande',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(d);
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function parseUserLastLocationJs(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'object') return raw;
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      const parts = raw.split(',');
+      if (parts.length >= 2) {
+        const lat = parseFloat(parts[0]);
+        const lng = parseFloat(parts[1]);
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+          return { lat, lng };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function mergeDailyTrailPointsJs(existingPoints, incomingPoints, todayYmd) {
+  const valid = [];
+  const pushPoint = (pt) => {
+    if (!pt) return;
+    const lat = Number(pt.lat);
+    const lng = Number(pt.lng);
+    const at = typeof pt.at === 'string' && pt.at ? pt.at : new Date().toISOString();
+    const speedKmH = Number.isFinite(Number(pt.speedKmH)) ? Math.max(0, Math.round(Number(pt.speedKmH))) : 0;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
+    if (getFleetLocalYmdJs(at) !== todayYmd) return;
+
+    const prev = valid[valid.length - 1];
+    if (prev) {
+      const dLat = (lat - prev.lat) * 111320;
+      const dLng = (lng - prev.lng) * 111320 * Math.cos((lat * Math.PI) / 180);
+      if (Math.hypot(dLat, dLng) < 10) return;
+    }
+    valid.push({ lat, lng, at, speedKmH });
+  };
+
+  if (Array.isArray(existingPoints)) existingPoints.forEach(pushPoint);
+  if (Array.isArray(incomingPoints)) incomingPoints.forEach(pushPoint);
+  return valid.slice(-250);
+}
+
+app.get(['/api/config/public', '/config/public'], (_req, res) => {
+  const googleMapsApiKey = (
+    process.env.VITE_GOOGLE_MAPS_API_KEY ||
+    process.env.GOOGLE_MAPS_API_KEY ||
+    process.env.GOOGLE_MAPS_PLATFORM_API_KEY ||
+    ''
+  ).trim();
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json({ googleMapsApiKey });
+});
+
+app.post(['/api/fleet/telemetry', '/fleet/telemetry'], async (req, res) => {
+  try {
+    const supabaseAdmin = getSupabaseAdmin();
+    const {
+      userId,
+      adminId,
+      name,
+      email,
+      role,
+      lat,
+      lng,
+      speedKmH,
+      heading,
+      accuracy,
+      status,
+      currentClientName,
+      trackingMode,
+      motionState,
+      simulated,
+      batteryLevel,
+      isCharging,
+      trailBatch,
+    } = req.body || {};
+
+    const parsedLat = Number(lat);
+    const parsedLng = Number(lng);
+    if (
+      !userId ||
+      !Number.isFinite(parsedLat) ||
+      !Number.isFinite(parsedLng) ||
+      Math.abs(parsedLat) > 90 ||
+      Math.abs(parsedLng) > 180
+    ) {
+      return res.status(400).json({ error: 'Missing or invalid userId or coordinates' });
+    }
+
+    // Se o cliente enviou JWT Bearer, valida identidade e permissão
+    if (req.headers.authorization) {
+      const authHeader = String(req.headers.authorization || '');
+      const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!token) {
+        return res.status(401).json({ error: 'Token de autenticação inválido.' });
+      }
+      const { data: authData, error: authErr } = await supabaseAdmin.auth.getUser(token);
+      if (authErr || !authData?.user) {
+        return res.status(401).json({ error: 'Sessão inválida ou expirada.' });
+      }
+      if (authData.user.id !== String(userId)) {
+        const { data: callerProfile } = await supabaseAdmin
+          .from('users')
+          .select('id, role, active')
+          .eq('id', authData.user.id)
+          .maybeSingle();
+        if (!callerProfile || callerProfile.active === false || callerProfile.role !== 'admin') {
+          return res.status(403).json({ error: 'Não autorizado a enviar telemetria para este usuário.' });
+        }
+      }
+    }
+
+    const { data: staffRow } = await supabaseAdmin
+      .from('users')
+      .select('*')
+      .eq('id', String(userId))
+      .maybeSingle();
+
+    if (!staffRow || staffRow.active === false || !['admin', 'manager', 'employee'].includes(staffRow.role)) {
+      return res.status(403).json({ error: 'Usuário não autorizado para telemetria de frota.' });
+    }
+
+    const normalizedStatus =
+      status === 'em_atendimento'
+        ? 'em_atendimento'
+        : status === 'estacionado'
+        ? 'estacionado'
+        : 'deslocamento';
+
+    const nowIso = new Date().toISOString();
+    const todayYmd = getFleetLocalYmdJs(nowIso);
+    const resolvedAdminId =
+      staffRow.role === 'admin'
+        ? String(staffRow.id)
+        : String(staffRow.admin_id || adminId || staffRow.id);
+
+    const telemetryObj = {
+      userId: String(userId),
+      adminId: resolvedAdminId,
+      name: String(name || staffRow.name || 'Técnico').slice(0, 120),
+      email: String(email || staffRow.email || '').slice(0, 160),
+      role: String(role || staffRow.role || 'employee').slice(0, 40),
+      lat: parsedLat,
+      lng: parsedLng,
+      speedKmH: Number.isFinite(Number(speedKmH)) ? Math.max(0, Math.round(Number(speedKmH))) : 0,
+      heading: heading !== null && heading !== undefined && Number.isFinite(Number(heading)) ? Number(heading) : null,
+      accuracy: Number.isFinite(Number(accuracy)) ? Math.max(0, Math.round(Number(accuracy))) : 0,
+      status: normalizedStatus,
+      currentClientName: currentClientName ? String(currentClientName).slice(0, 160) : null,
+      trackingMode: trackingMode ? String(trackingMode).slice(0, 40) : 'web_lightweight',
+      motionState: motionState === 'stationary' ? 'stationary' : 'moving',
+      simulated: Boolean(simulated),
+      batteryLevel:
+        batteryLevel !== null && batteryLevel !== undefined && Number.isFinite(Number(batteryLevel))
+          ? Math.min(100, Math.max(0, Math.round(Number(batteryLevel))))
+          : null,
+      isCharging: typeof isCharging === 'boolean' ? isCharging : null,
+      updatedAt: nowIso,
+      isLive: true,
+    };
+
+    const existingWhatsappSettings =
+      staffRow.whatsapp_settings && typeof staffRow.whatsapp_settings === 'object'
+        ? staffRow.whatsapp_settings
+        : {};
+    const existingLocObj = parseUserLastLocationJs(
+      existingWhatsappSettings.fleet_telemetry || staffRow.last_location
+    );
+    const dbTrail =
+      existingLocObj?.trailDate === todayYmd && Array.isArray(existingLocObj?.dailyTrail)
+        ? existingLocObj.dailyTrail
+        : [];
+    const memTrail = vercelFleetTrails.get(telemetryObj.userId) || [];
+    const baseTrail = memTrail.length >= dbTrail.length ? memTrail : dbTrail;
+
+    const incomingPoints = [
+      ...(Array.isArray(trailBatch) ? trailBatch.slice(-60) : []),
+      { lat: parsedLat, lng: parsedLng, at: nowIso, speedKmH: telemetryObj.speedKmH },
+    ];
+    const nextDailyTrail = mergeDailyTrailPointsJs(baseTrail, incomingPoints, todayYmd);
+
+    vercelFleetTelemetry.set(telemetryObj.userId, telemetryObj);
+    vercelFleetTrails.set(telemetryObj.userId, nextDailyTrail);
+
+    const persistedPayload = {
+      lat: parsedLat,
+      lng: parsedLng,
+      accuracy: telemetryObj.accuracy,
+      speedKmH: telemetryObj.speedKmH,
+      heading: telemetryObj.heading,
+      status: telemetryObj.status,
+      currentClientName: telemetryObj.currentClientName,
+      trackingMode: telemetryObj.trackingMode,
+      motionState: telemetryObj.motionState,
+      simulated: telemetryObj.simulated,
+      batteryLevel: telemetryObj.batteryLevel,
+      isCharging: telemetryObj.isCharging,
+      updatedAt: nowIso,
+      trailDate: todayYmd,
+      dailyTrail: nextDailyTrail,
+    };
+
+    // Em ambiente serverless (Vercel), aguarda a persistência na coluna existente users.whatsapp_settings.fleet_telemetry
+    try {
+      const { error: persistErr } = await supabaseAdmin
+        .from('users')
+        .update({
+          whatsapp_settings: {
+            ...existingWhatsappSettings,
+            fleet_telemetry: persistedPayload,
+          },
+        })
+        .eq('id', telemetryObj.userId);
+      if (persistErr) {
+        console.warn('[FleetVercel] Erro ao persistir telemetria em whatsapp_settings:', persistErr.message);
+      }
+    } catch (persistErr) {
+      console.warn('[FleetVercel] Exceção ao persistir telemetria:', persistErr?.message || persistErr);
+    }
+
+    return res.json({ success: true, timestamp: nowIso });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Erro interno ao salvar telemetria.' });
+  }
+});
+
+app.get(['/api/fleet/my-trail', '/fleet/my-trail'], async (req, res) => {
+  try {
+    const supabaseAdmin = getSupabaseAdmin();
+    const actor = await authenticateCallsActor(req, res, supabaseAdmin, ['admin', 'manager', 'employee']);
+    if (!actor) return;
+
+    const actorCompanyId = actor.role === 'admin' ? actor.uid : actor.adminId;
+    const requestedEmpId =
+      typeof req.query.employeeId === 'string' ? req.query.employeeId.trim() : '';
+    let targetUserId = actor.uid;
+
+    if (requestedEmpId && requestedEmpId !== actor.uid) {
+      if (actor.role === 'admin' || actor.role === 'manager') {
+        const { data: empRow } = await supabaseAdmin
+          .from('users')
+          .select('id, admin_id')
+          .eq('id', requestedEmpId)
+          .maybeSingle();
+        if (empRow && (empRow.id === actorCompanyId || empRow.admin_id === actorCompanyId)) {
+          targetUserId = empRow.id;
+        }
+      }
+    }
+
+    const todayYmd = getFleetLocalYmdJs();
+    let points = (vercelFleetTrails.get(targetUserId) || []).filter(
+      (pt) => typeof pt.at === 'string' && getFleetLocalYmdJs(pt.at) === todayYmd
+    );
+
+    const { data: userRow } = await supabaseAdmin
+      .from('users')
+      .select('*')
+      .eq('id', targetUserId)
+      .maybeSingle();
+
+    const locObj = parseUserLastLocationJs(
+      userRow?.whatsapp_settings?.fleet_telemetry || userRow?.last_location
+    );
+    if (locObj?.trailDate === todayYmd && Array.isArray(locObj?.dailyTrail) && locObj.dailyTrail.length > points.length) {
+      points = mergeDailyTrailPointsJs([], locObj.dailyTrail, todayYmd);
+      vercelFleetTrails.set(targetUserId, points);
+    }
+
+    return res.json({ success: true, date: todayYmd, points });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Erro ao carregar rastro GPS.' });
+  }
+});
+
+app.get(['/api/fleet/telemetry', '/fleet/telemetry'], async (req, res) => {
+  try {
+    const supabaseAdmin = getSupabaseAdmin();
+    const actor = await authenticateCallsActor(req, res, supabaseAdmin, ['admin', 'manager']);
+    if (!actor) return;
+
+    const adminId = actor.role === 'admin' ? actor.uid : actor.adminId;
+    const telemetryMap = {};
+    const trailsMap = {};
+    const todayYmd = getFleetLocalYmdJs();
+
+    // 1. Hidrata do Supabase (fonte durável entre execuções serverless)
+    if (adminId) {
+      const { data: dbUsers } = await supabaseAdmin
+        .from('users')
+        .select('*')
+        .or(`admin_id.eq.${adminId},id.eq.${adminId}`);
+
+      if (Array.isArray(dbUsers)) {
+        for (const u of dbUsers) {
+          if (!u?.id) continue;
+          const locObj = parseUserLastLocationJs(
+            u.whatsapp_settings?.fleet_telemetry || u.last_location
+          );
+
+          if (locObj?.trailDate === todayYmd && Array.isArray(locObj.dailyTrail) && locObj.dailyTrail.length > 0) {
+            const validTrail = mergeDailyTrailPointsJs([], locObj.dailyTrail, todayYmd);
+            if (validTrail.length > 0) {
+              trailsMap[u.id] = validTrail;
+              vercelFleetTrails.set(u.id, validTrail);
+            }
+          }
+
+          if (locObj && locObj.lat !== undefined && locObj.lng !== undefined) {
+            const lat = Number(locObj.lat);
+            const lng = Number(locObj.lng);
+            if (Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0)) {
+              const updatedAt = String(locObj.updatedAt || u.location_updated_at || '');
+              const updatedMs = updatedAt ? new Date(updatedAt).getTime() : 0;
+              telemetryMap[u.id] = {
+                userId: u.id,
+                adminId,
+                name: u.name || 'Colaborador',
+                email: u.email || '',
+                role: u.role || 'employee',
+                lat,
+                lng,
+                speedKmH: Number(locObj.speedKmH || 0),
+                heading: locObj.heading ?? null,
+                accuracy: Number(locObj.accuracy || 0),
+                status:
+                  locObj.status === 'em_atendimento'
+                    ? 'em_atendimento'
+                    : locObj.status === 'estacionado'
+                    ? 'estacionado'
+                    : 'deslocamento',
+                currentClientName: locObj.currentClientName || null,
+                trackingMode: locObj.trackingMode || 'web_lightweight',
+                motionState: locObj.motionState || 'stationary',
+                simulated: Boolean(locObj.simulated),
+                batteryLevel: locObj.batteryLevel ?? null,
+                isCharging: typeof locObj.isCharging === 'boolean' ? locObj.isCharging : null,
+                updatedAt,
+                isLive: updatedMs > 0 && Date.now() - updatedMs < 300000,
+              };
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Mescla dados em memória mais recentes da instância quente
+    for (const [uId, tel] of vercelFleetTelemetry.entries()) {
+      if (!adminId || tel.adminId === adminId || tel.userId === adminId) {
+        const existing = telemetryMap[uId];
+        const memMs = tel.updatedAt ? new Date(tel.updatedAt).getTime() : 0;
+        const dbMs = existing?.updatedAt ? new Date(existing.updatedAt).getTime() : 0;
+        if (!existing || memMs >= dbMs) {
+          telemetryMap[uId] = {
+            ...tel,
+            isLive: memMs > 0 && Date.now() - memMs < 300000,
+          };
+        }
+        const memTrail = vercelFleetTrails.get(uId);
+        if (memTrail && memTrail.length > (trailsMap[uId]?.length || 0)) {
+          trailsMap[uId] = memTrail;
+        }
+      }
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ success: true, telemetry: telemetryMap, trails: trailsMap });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Erro ao carregar telemetria da frota.' });
+  }
+});
+
 export default app;
+
 

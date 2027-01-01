@@ -5860,7 +5860,7 @@ await getMessaging().send({
       }
       const { data: staffRow } = await supabaseAdmin
         .from('users')
-        .select('id, role, admin_id, active')
+        .select('*')
         .eq('id', String(userId))
         .maybeSingle();
       if (!staffRow || staffRow.active === false || !['admin', 'manager', 'employee'].includes(staffRow.role)) {
@@ -5917,31 +5917,41 @@ await getMessaging().send({
       const currentDailyTrail = serverFleetTrails.get(telemetryObj.userId) || [];
       const todayYmd = getFleetLocalYmd(nowIso);
 
-      // Atualiza de forma assíncrona no Supabase para sobreviver a reinícios do servidor
+      // Atualiza na coluna jsonb existente users.whatsapp_settings.fleet_telemetry para sobreviver a reinícios do servidor
       (async () => {
         try {
-          await supabaseAdmin
+          const existingWa =
+            staffRow?.whatsapp_settings && typeof staffRow.whatsapp_settings === 'object'
+              ? staffRow.whatsapp_settings
+              : {};
+          const { error: wsErr } = await supabaseAdmin
             .from('users')
             .update({
-              last_location: {
-                lat: parsedLat,
-                lng: parsedLng,
-                accuracy: telemetryObj.accuracy,
-                speedKmH: telemetryObj.speedKmH,
-                heading: telemetryObj.heading,
-                status: telemetryObj.status,
-                currentClientName: telemetryObj.currentClientName,
-                trackingMode: telemetryObj.trackingMode,
-                motionState: telemetryObj.motionState,
-                simulated: telemetryObj.simulated,
-                batteryLevel: telemetryObj.batteryLevel,
-                isCharging: telemetryObj.isCharging,
-                trailDate: todayYmd,
-                dailyTrail: currentDailyTrail.slice(-250),
+              whatsapp_settings: {
+                ...existingWa,
+                fleet_telemetry: {
+                  lat: parsedLat,
+                  lng: parsedLng,
+                  accuracy: telemetryObj.accuracy,
+                  speedKmH: telemetryObj.speedKmH,
+                  heading: telemetryObj.heading,
+                  status: telemetryObj.status,
+                  currentClientName: telemetryObj.currentClientName,
+                  trackingMode: telemetryObj.trackingMode,
+                  motionState: telemetryObj.motionState,
+                  simulated: telemetryObj.simulated,
+                  batteryLevel: telemetryObj.batteryLevel,
+                  isCharging: telemetryObj.isCharging,
+                  updatedAt: nowIso,
+                  trailDate: todayYmd,
+                  dailyTrail: currentDailyTrail.slice(-250),
+                },
               },
-              location_updated_at: nowIso,
             })
             .eq('id', telemetryObj.userId);
+          if (wsErr) {
+            console.warn('[FleetServer] Erro ao persistir telemetria:', wsErr.message);
+          }
         } catch (err: any) {
           console.warn('[FleetServer] Erro ao persistir telemetria:', err?.message || err);
         }
@@ -5984,16 +5994,17 @@ await getMessaging().send({
       if (points.length === 0) {
         const { data: userRow } = await supabaseAdmin
           .from('users')
-          .select('last_location')
+          .select('*')
           .eq('id', targetUserId)
           .maybeSingle();
 
+        const rawLoc = userRow?.whatsapp_settings?.fleet_telemetry || userRow?.last_location;
         let locObj: any = null;
-        if (typeof userRow?.last_location === 'object' && userRow?.last_location !== null) {
-          locObj = userRow.last_location;
-        } else if (typeof userRow?.last_location === 'string') {
+        if (typeof rawLoc === 'object' && rawLoc !== null) {
+          locObj = rawLoc;
+        } else if (typeof rawLoc === 'string') {
           try {
-            locObj = JSON.parse(userRow.last_location);
+            locObj = JSON.parse(rawLoc);
           } catch {}
         }
 
@@ -6036,7 +6047,11 @@ await getMessaging().send({
       // 1. Dados em memória do servidor (tempo real contínuo)
       for (const [uId, tel] of serverFleetTelemetry.entries()) {
         if (!adminId || tel.adminId === adminId || tel.userId === adminId) {
-          telemetryMap[uId] = tel;
+          const updatedMs = tel.updatedAt ? new Date(tel.updatedAt).getTime() : 0;
+          telemetryMap[uId] = {
+            ...tel,
+            isLive: updatedMs > 0 && Date.now() - updatedMs < 300000,
+          };
           const trail = serverFleetTrails.get(uId);
           if (trail && trail.length > 0) {
             trailsMap[uId] = trail;
@@ -6048,18 +6063,19 @@ await getMessaging().send({
       if (adminId) {
         const { data: dbUsers } = await supabaseAdmin
           .from('users')
-          .select('id, name, email, role, last_location, location_updated_at')
+          .select('*')
           .or(`admin_id.eq.${adminId},id.eq.${adminId}`);
 
         if (dbUsers) {
           const todayYmd = getFleetLocalYmd();
           for (const u of dbUsers) {
+            const rawLoc = u.whatsapp_settings?.fleet_telemetry || u.last_location;
             let locObj: any = null;
-            if (typeof u.last_location === 'object' && u.last_location !== null) {
-              locObj = u.last_location;
-            } else if (typeof u.last_location === 'string') {
+            if (typeof rawLoc === 'object' && rawLoc !== null) {
+              locObj = rawLoc;
+            } else if (typeof rawLoc === 'string') {
               try {
-                locObj = JSON.parse(u.last_location);
+                locObj = JSON.parse(rawLoc);
               } catch {}
             }
 
@@ -6081,7 +6097,7 @@ await getMessaging().send({
                 .map((pt: any) => ({
                   lat: Number(pt.lat),
                   lng: Number(pt.lng),
-                  at: String(pt.at || u.location_updated_at || ''),
+                  at: String(pt.at || locObj.updatedAt || u.location_updated_at || ''),
                   speedKmH: Number(pt.speedKmH || 0),
                 }));
               if (validTrail.length > 0) {
@@ -6090,14 +6106,14 @@ await getMessaging().send({
               }
             }
 
-            if (!telemetryMap[u.id] && u.last_location) {
+            if (!telemetryMap[u.id] && rawLoc) {
               let lat: number | null = null;
               let lng: number | null = null;
               if (locObj && locObj.lat !== undefined && locObj.lng !== undefined) {
                 lat = parseFloat(locObj.lat);
                 lng = parseFloat(locObj.lng);
-              } else if (typeof u.last_location === 'string') {
-                const parts = u.last_location.split(',');
+              } else if (typeof rawLoc === 'string') {
+                const parts = rawLoc.split(',');
                 if (parts.length >= 2) {
                   lat = parseFloat(parts[0]);
                   lng = parseFloat(parts[1]);
@@ -6105,6 +6121,7 @@ await getMessaging().send({
               }
 
               if (lat !== null && lng !== null && !Number.isNaN(lat) && !Number.isNaN(lng)) {
+                const updatedAt = String(locObj?.updatedAt || u.location_updated_at || '');
                 telemetryMap[u.id] = {
                   userId: u.id,
                   adminId,
@@ -6128,9 +6145,9 @@ await getMessaging().send({
                   simulated: Boolean(locObj?.simulated),
                   batteryLevel: locObj?.batteryLevel ?? null,
                   isCharging: typeof locObj?.isCharging === 'boolean' ? locObj.isCharging : null,
-                  updatedAt: u.location_updated_at || '',
-                  isLive: u.location_updated_at
-                    ? Date.now() - new Date(u.location_updated_at).getTime() < 300000
+                  updatedAt,
+                  isLive: updatedAt
+                    ? Date.now() - new Date(updatedAt).getTime() < 300000
                     : false,
                 };
               }

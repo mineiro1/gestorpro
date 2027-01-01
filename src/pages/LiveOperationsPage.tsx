@@ -32,10 +32,19 @@ import {
   formatTimeHHMM,
   getLocalDateYMD,
 } from '../lib/visitGeofenceService';
+import { fleetRealtimeService, type TechnicianTelemetry } from '../lib/fleetRealtime';
+import {
+  nativeBackgroundGeolocation,
+  type TrackingStatusSnapshot,
+} from '../lib/backgroundGeolocationService';
 import {
   buildLiveOperationsSnapshot,
   DEFAULT_LIVE_OPS_THRESHOLDS,
+  extractTelemetryAndTrailsFromUsers,
+  formatEstimatedFinishLabel,
+  formatLastSignalLabel,
   loadLiveOpsThresholds,
+  mergeTelemetryMaps,
   saveLiveOpsThresholds,
   type FleetTelemetryEntry,
   type FleetTrailPoint,
@@ -72,8 +81,12 @@ export default function LiveOperationsPage() {
   const [rawClients, setRawClients] = useState<any[]>([]);
   const [rawVisits, setRawVisits] = useState<any[]>([]);
   const [rawOneOffJobs, setRawOneOffJobs] = useState<any[]>([]);
-  const [telemetryByEmployee, setTelemetryByEmployee] = useState<Record<string, FleetTelemetryEntry>>({});
+  const [httpTelemetryByEmployee, setHttpTelemetryByEmployee] = useState<Record<string, FleetTelemetryEntry>>({});
+  const [presenceTelemetryByEmployee, setPresenceTelemetryByEmployee] = useState<Record<string, TechnicianTelemetry>>({});
   const [trailsByEmployee, setTrailsByEmployee] = useState<Record<string, FleetTrailPoint[]>>({});
+  const [localGeoStatus, setLocalGeoStatus] = useState<TrackingStatusSnapshot>(() =>
+    nativeBackgroundGeolocation.getStatus()
+  );
 
   const employeeRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
@@ -94,72 +107,109 @@ export default function LiveOperationsPage() {
           clientsRes,
           visitsByTimeRes,
           visitsByDateRes,
+          visitsByCreatedRes,
           jobsRes,
         ] = await Promise.all([
           supabase
             .from('users')
-            .select('id, name, email, role, phone, last_location, location_updated_at')
+            .select('*')
             .or(`admin_id.eq.${adminId},id.eq.${adminId}`)
             .order('name'),
           supabase
             .from('clients')
-            .select('id, name, address, phone, location, employee_id, visit_days, extra_visits, active')
-            .eq('admin_id', adminId)
-            .neq('active', false),
+            .select('*')
+            .eq('admin_id', adminId),
           supabase
             .from('visits')
-            .select('id, client_id, employee_id, date, time, status, notes, location')
+            .select('*')
             .eq('admin_id', adminId)
             .eq('time', routeDate),
           supabase
             .from('visits')
-            .select('id, client_id, employee_id, date, time, status, notes, location')
+            .select('*')
             .eq('admin_id', adminId)
             .gte('date', dayStart.toISOString())
             .lte('date', dayEnd.toISOString()),
           supabase
+            .from('visits')
+            .select('*')
+            .eq('admin_id', adminId)
+            .gte('created_at', dayStart.toISOString())
+            .lte('created_at', dayEnd.toISOString()),
+          supabase
             .from('oneoffjobs')
-            .select('id, client_name, title, address, client_phone, location, employee_id, date, return_date, status, description, updated_at')
+            .select('*')
             .eq('admin_id', adminId),
         ]);
 
-        if (usersRes.error) throw usersRes.error;
+        if (usersRes.error) console.warn('[LiveOperationsPage] Aviso ao ler users:', usersRes.error);
         if (clientsRes.error) throw clientsRes.error;
+        if (visitsByTimeRes.error) console.warn('[LiveOperationsPage] Aviso visits(time):', visitsByTimeRes.error);
+        if (visitsByDateRes.error) console.warn('[LiveOperationsPage] Aviso visits(date):', visitsByDateRes.error);
+        if (visitsByCreatedRes.error) console.warn('[LiveOperationsPage] Aviso visits(created_at):', visitsByCreatedRes.error);
+        if (jobsRes.error) console.warn('[LiveOperationsPage] Aviso oneoffjobs:', jobsRes.error);
 
-        // Deduplica visitas por ID (time === routeDate U intervalo de date)
+        // Deduplica visitas por ID (time === routeDate U intervalo de date U intervalo de created_at)
         const visitMap = new Map<string, any>();
-        for (const v of [...(visitsByTimeRes.data || []), ...(visitsByDateRes.data || [])]) {
+        for (const v of [
+          ...(visitsByTimeRes.data || []),
+          ...(visitsByDateRes.data || []),
+          ...(visitsByCreatedRes.data || []),
+        ]) {
           if (v?.id) visitMap.set(String(v.id), v);
         }
 
         const teamUsers = (usersRes.data || []).filter(
-          (u: any) => u.role === 'employee' || u.role === 'manager' || u.role === 'admin'
+          (u: any) => u.active !== false && (u.role === 'employee' || u.role === 'manager' || u.role === 'admin')
         );
 
+        // Garante que o próprio admin/gerente logado esteja no mapa caso a query de users não o retorne
+        if (userProfile?.uid && !teamUsers.some((u: any) => String(u.id) === String(userProfile.uid))) {
+          teamUsers.push({
+            id: userProfile.uid,
+            name: userProfile.name || 'Administrador',
+            role: userProfile.role || 'admin',
+            phone: (userProfile as any).phone || '',
+          });
+        }
+
         setRawEmployees(teamUsers);
-        setRawClients(clientsRes.data || []);
+        setRawClients((clientsRes.data || []).filter((c: any) => c.active !== false));
         setRawVisits(Array.from(visitMap.values()));
         setRawOneOffJobs(jobsRes.data || []);
 
-        // Busca telemetria ao vivo + rastro GPS do dia do servidor Express
+        // Busca telemetria ao vivo + rastro GPS do dia do servidor (com fallback imediato via tabela users)
         if (routeDate === getLocalDateYMD()) {
+          const fromUsers = extractTelemetryAndTrailsFromUsers(teamUsers, routeDate);
+          let nextHttpTelemetry = fromUsers.telemetryByEmployee;
+          let nextTrails = fromUsers.trailsByEmployee;
+
           try {
             const headers = await getAuthHeaders();
             const res = await fetch(getApiUrl('/api/fleet/telemetry'), { headers });
             if (res.ok) {
               const payload = await res.json();
               if (payload?.telemetry && typeof payload.telemetry === 'object') {
-                setTelemetryByEmployee(payload.telemetry);
+                nextHttpTelemetry = mergeTelemetryMaps(fromUsers.telemetryByEmployee, payload.telemetry);
               }
               if (payload?.trails && typeof payload.trails === 'object') {
-                setTrailsByEmployee(payload.trails);
+                const mergedTrails: Record<string, FleetTrailPoint[]> = { ...fromUsers.trailsByEmployee };
+                for (const [uid, pts] of Object.entries(payload.trails)) {
+                  if (Array.isArray(pts) && pts.length >= (mergedTrails[uid]?.length || 0)) {
+                    mergedTrails[uid] = pts as FleetTrailPoint[];
+                  }
+                }
+                nextTrails = mergedTrails;
               }
             }
           } catch {
-            // Mantém último snapshot de telemetria caso haja oscilação momentânea de rede
+            // Mantém telemetria extraída da tabela users + Presence em caso de oscilação HTTP
           }
+
+          setHttpTelemetryByEmployee(nextHttpTelemetry);
+          setTrailsByEmployee(nextTrails);
         } else {
-          setTelemetryByEmployee({});
+          setHttpTelemetryByEmployee({});
           setTrailsByEmployee({});
         }
 
@@ -173,7 +223,7 @@ export default function LiveOperationsPage() {
         if (!silent) setIsRefreshing(false);
       }
     },
-    [adminId, routeDate]
+    [adminId, routeDate, userProfile?.uid, userProfile?.name, userProfile?.role]
   );
 
   // Carregamento inicial + realtime Supabase
@@ -208,6 +258,67 @@ export default function LiveOperationsPage() {
     };
   }, [routeDate, fetchLiveOperationData]);
 
+  // Assina status local de GPS do navegador atual + canal Supabase Realtime Presence da equipe
+  useEffect(() => {
+    const unsubscribeStatus = nativeBackgroundGeolocation.subscribeStatus((st) => {
+      setLocalGeoStatus(st);
+    });
+    return unsubscribeStatus;
+  }, []);
+
+  useEffect(() => {
+    if (!adminId || routeDate !== getLocalDateYMD()) {
+      setPresenceTelemetryByEmployee({});
+      return;
+    }
+
+    fleetRealtimeService.initChannel(adminId, userProfile?.uid);
+    const initialState = fleetRealtimeService.getPresenceState();
+    if (initialState && Object.keys(initialState).length > 0) {
+      setPresenceTelemetryByEmployee({ ...initialState });
+    }
+
+    const unsubscribe = fleetRealtimeService.subscribeListener((activeMap) => {
+      setPresenceTelemetryByEmployee({ ...activeMap });
+      setNowTick(Date.now());
+    });
+
+    return () => {
+      unsubscribe();
+      fleetRealtimeService.releaseSubscription();
+    };
+  }, [adminId, routeDate, userProfile?.uid]);
+
+  const combinedTelemetryByEmployee = useMemo(() => {
+    if (routeDate !== getLocalDateYMD()) return {};
+    const fromUsers = extractTelemetryAndTrailsFromUsers(rawEmployees, routeDate).telemetryByEmployee;
+    const livePresenceNormalized: Record<string, FleetTelemetryEntry> = {};
+    for (const [key, tel] of Object.entries(presenceTelemetryByEmployee)) {
+      if (!tel || typeof tel.lat !== 'number' || typeof tel.lng !== 'number') continue;
+      const uid = String(tel.userId || key);
+      livePresenceNormalized[uid] = {
+        userId: uid,
+        name: tel.name,
+        lat: tel.lat,
+        lng: tel.lng,
+        speedKmH: Number(tel.speedKmH || 0),
+        accuracy: Number(tel.accuracy || 0),
+        status:
+          tel.status === 'em_atendimento'
+            ? 'em_atendimento'
+            : tel.status === 'estacionado'
+            ? 'estacionado'
+            : 'deslocamento',
+        currentClientName: tel.currentClientName ?? null,
+        batteryLevel: tel.batteryLevel ?? null,
+        isCharging: tel.isCharging ?? null,
+        updatedAt: tel.updatedAt || new Date().toISOString(),
+        isLive: true,
+      };
+    }
+    return mergeTelemetryMaps(fromUsers, httpTelemetryByEmployee, livePresenceNormalized);
+  }, [routeDate, rawEmployees, httpTelemetryByEmployee, presenceTelemetryByEmployee]);
+
   const snapshot = useMemo(
     () =>
       buildLiveOperationsSnapshot({
@@ -216,7 +327,7 @@ export default function LiveOperationsPage() {
         clients: rawClients,
         visits: rawVisits,
         oneOffJobs: rawOneOffJobs,
-        telemetryByEmployee,
+        telemetryByEmployee: combinedTelemetryByEmployee,
         trailsByEmployee,
         thresholds,
         now: new Date(nowTick),
@@ -227,7 +338,7 @@ export default function LiveOperationsPage() {
       rawClients,
       rawVisits,
       rawOneOffJobs,
-      telemetryByEmployee,
+      combinedTelemetryByEmployee,
       trailsByEmployee,
       thresholds,
       nowTick,
@@ -893,10 +1004,19 @@ export default function LiveOperationsPage() {
 
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#6B6782] dark:text-[#A89EC0] mt-1 tabular-nums">
                             <span>
-                              {emp.lastSignalAt
-                                ? `Último sinal GPS: ${formatTimeHHMM(emp.lastSignalAt)}`
-                                : 'Sem sinal GPS hoje'}
+                              {formatLastSignalLabel(emp.lastSignalAt, routeDate)}
                             </span>
+                            {snapshot.isToday &&
+                              !emp.isSignalLive &&
+                              emp.employeeId === userProfile?.uid &&
+                              localGeoStatus.permissionState === 'denied' && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-semibold text-amber-700 dark:text-amber-400">
+                                    Localização bloqueada neste navegador
+                                  </span>
+                                </>
+                              )}
                             {emp.batteryLevel !== null && (
                               <>
                                 <span aria-hidden="true">·</span>
@@ -910,7 +1030,7 @@ export default function LiveOperationsPage() {
                               <>
                                 <span aria-hidden="true">·</span>
                                 <span className={emp.isDelayed ? 'font-semibold text-amber-700 dark:text-amber-400' : ''}>
-                                  Previsão término: {formatTimeHHMM(emp.estimatedFinishIso)}
+                                  Previsão término: {formatEstimatedFinishLabel(emp.estimatedFinishIso, new Date(nowTick))}
                                 </span>
                               </>
                             )}

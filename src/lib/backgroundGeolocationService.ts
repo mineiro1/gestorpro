@@ -264,6 +264,81 @@ class NativeBackgroundGeolocationService {
     }
   }
 
+  private webHighAccuracy = true;
+
+  private handleWebPosition = (pos: GeolocationPosition): void => {
+    if (!this.isRunning || !this.activeCallback) return;
+    this.updateStatus({
+      mode: 'web_lightweight',
+      permissionState: 'granted',
+      errorMessage: null,
+    });
+    this.processIncomingFix(
+      {
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracy: pos.coords.accuracy,
+        speed: pos.coords.speed ?? null,
+        bearing: pos.coords.heading ?? null,
+        altitude: pos.coords.altitude ?? null,
+        time: pos.timestamp || Date.now(),
+        simulated: false,
+      },
+      this.activeCallback
+    );
+  };
+
+  private handleWebGeolocationError = (err: GeolocationPositionError, allowDowngrade: boolean): void => {
+    if (err.code === err.PERMISSION_DENIED) {
+      this.updateStatus({
+        permissionState: 'denied',
+        errorMessage: 'Permissão de localização negada no navegador.',
+      });
+      return;
+    }
+
+    // Em computadores desktop ou ambientes internos, enableHighAccuracy: true pode falhar com TIMEOUT/POSITION_UNAVAILABLE.
+    // Fazemos fallback automático para localização por rede/Wi-Fi (enableHighAccuracy: false).
+    if (allowDowngrade && this.webHighAccuracy) {
+      this.webHighAccuracy = false;
+      this.stopLightweightWebWatch();
+      if (this.isRunning && !Capacitor.isNativePlatform() && 'geolocation' in navigator) {
+        this.startLightweightWebWatch();
+      }
+      return;
+    }
+
+    if (err.code === err.POSITION_UNAVAILABLE) {
+      this.updateStatus({
+        errorMessage: 'Localização indisponível neste dispositivo no momento.',
+      });
+    } else if (err.code === err.TIMEOUT) {
+      this.updateStatus({
+        errorMessage: 'Tempo esgotado ao aguardar sinal de localização.',
+      });
+    }
+  };
+
+  public requestWebFixNow(): void {
+    if (Capacitor.isNativePlatform() || !('geolocation' in navigator)) return;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => this.handleWebPosition(pos),
+      (err) => {
+        if (err.code === err.PERMISSION_DENIED) {
+          this.handleWebGeolocationError(err, false);
+          return;
+        }
+        // Fallback imediato para baixa precisão (rede/Wi-Fi)
+        navigator.geolocation.getCurrentPosition(
+          (pos2) => this.handleWebPosition(pos2),
+          (err2) => this.handleWebGeolocationError(err2, false),
+          { enableHighAccuracy: false, maximumAge: 60000, timeout: 15000 }
+        );
+      },
+      { enableHighAccuracy: this.webHighAccuracy, maximumAge: 15000, timeout: 10000 }
+    );
+  }
+
   private attachLightweightWebLifecycle(): void {
     if (this.boundWebVisibilityHandler) return;
 
@@ -274,28 +349,7 @@ class NativeBackgroundGeolocationService {
         if (this.webWatchId === null) {
           this.startLightweightWebWatch();
         }
-        if ('geolocation' in navigator) {
-          navigator.geolocation.getCurrentPosition(
-            (pos) => {
-              if (!this.isRunning || !this.activeCallback) return;
-              this.processIncomingFix(
-                {
-                  latitude: pos.coords.latitude,
-                  longitude: pos.coords.longitude,
-                  accuracy: pos.coords.accuracy,
-                  speed: pos.coords.speed ?? null,
-                  bearing: pos.coords.heading ?? null,
-                  altitude: pos.coords.altitude ?? null,
-                  time: pos.timestamp || Date.now(),
-                  simulated: false,
-                },
-                this.activeCallback
-              );
-            },
-            () => {},
-            { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
-          );
-        }
+        this.requestWebFixNow();
       }
       // Não encerra o watchPosition ao minimizar para manter envio contínuo enquanto o navegador permitir
     };
@@ -310,40 +364,16 @@ class NativeBackgroundGeolocationService {
     }
     if (this.webWatchId !== null) return;
 
+    // Dispara uma leitura imediata (com fallback automático para Wi-Fi/rede se highAccuracy falhar)
+    this.requestWebFixNow();
+
     this.webWatchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        if (!this.isRunning || !this.activeCallback) return;
-        this.updateStatus({
-          mode: 'web_lightweight',
-          permissionState: 'granted',
-          errorMessage: null,
-        });
-        this.processIncomingFix(
-          {
-            latitude: pos.coords.latitude,
-            longitude: pos.coords.longitude,
-            accuracy: pos.coords.accuracy,
-            speed: pos.coords.speed ?? null,
-            bearing: pos.coords.heading ?? null,
-            altitude: pos.coords.altitude ?? null,
-            time: pos.timestamp || Date.now(),
-            simulated: false,
-          },
-          this.activeCallback
-        );
-      },
-      (err) => {
-        if (err.code === err.PERMISSION_DENIED) {
-          this.updateStatus({
-            permissionState: 'denied',
-            errorMessage: 'Permissão de localização negada no navegador.',
-          });
-        }
-      },
+      (pos) => this.handleWebPosition(pos),
+      (err) => this.handleWebGeolocationError(err, true),
       {
-        enableHighAccuracy: true,
-        maximumAge: 10000,
-        timeout: 20000,
+        enableHighAccuracy: this.webHighAccuracy,
+        maximumAge: this.webHighAccuracy ? 10000 : 30000,
+        timeout: this.webHighAccuracy ? 15000 : 25000,
       }
     );
   }

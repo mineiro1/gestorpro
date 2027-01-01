@@ -97,6 +97,189 @@ export interface FleetTrailPoint {
   speedKmH?: number;
 }
 
+/**
+ * Formata a previsão de término deixando explícito quando a projeção já passa da meia-noite
+ * (evita exibir apenas "04:08" durante a tarde sem indicar "amanhã").
+ */
+export function formatEstimatedFinishLabel(estimatedFinishIso: string | null | undefined, now: Date = new Date()): string {
+  if (!estimatedFinishIso) return '—';
+  const eta = new Date(estimatedFinishIso);
+  if (Number.isNaN(eta.getTime())) return '—';
+
+  const timeStr = formatTimeHHMM(estimatedFinishIso);
+  const nowStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const etaStart = new Date(eta.getFullYear(), eta.getMonth(), eta.getDate()).getTime();
+  const diffDays = Math.round((etaStart - nowStart) / 86400000);
+
+  if (diffDays <= 0) return timeStr;
+  if (diffDays === 1) return `amanhã às ${timeStr}`;
+  const dayStr = eta.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+  return `${dayStr} às ${timeStr}`;
+}
+
+/**
+ * Formata o texto de último sinal GPS distinguindo sinal de hoje, de dia anterior ou ausente.
+ */
+export function formatLastSignalLabel(lastSignalAt: string | null | undefined, routeDate: string): string {
+  if (!lastSignalAt) return 'Sem sinal GPS hoje';
+  const d = new Date(lastSignalAt);
+  if (Number.isNaN(d.getTime())) return 'Sem sinal GPS hoje';
+  const signalYmd = getLocalDateYMD(d);
+  const timeStr = formatTimeHHMM(lastSignalAt);
+  if (signalYmd === routeDate) {
+    return `Último sinal GPS: ${timeStr}`;
+  }
+  const dayStr = d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+  return `Último sinal GPS: ${dayStr} às ${timeStr}`;
+}
+
+/**
+ * Extrai a última telemetria e o rastro diário salvos nas colunas `last_location` / `location_updated_at`
+ * da tabela `users` como fallback imediato caso a API HTTP de telemetria esteja indisponível.
+ */
+export function extractTelemetryAndTrailsFromUsers(
+  users: any[],
+  routeDate: string
+): {
+  telemetryByEmployee: Record<string, FleetTelemetryEntry>;
+  trailsByEmployee: Record<string, FleetTrailPoint[]>;
+} {
+  const telemetryByEmployee: Record<string, FleetTelemetryEntry> = {};
+  const trailsByEmployee: Record<string, FleetTrailPoint[]> = {};
+  const nowMs = Date.now();
+
+  for (const u of users || []) {
+    const rawLoc = u?.whatsapp_settings?.fleet_telemetry || u?.last_location;
+    if (!u?.id || !rawLoc) continue;
+    const empId = String(u.id);
+    let locObj: any = null;
+    if (typeof rawLoc === 'object' && rawLoc !== null) {
+      locObj = rawLoc;
+    } else if (typeof rawLoc === 'string') {
+      try {
+        locObj = JSON.parse(rawLoc);
+      } catch {
+        const parts = rawLoc.split(',');
+        if (parts.length >= 2) {
+          const parsedLat = parseFloat(parts[0]);
+          const parsedLng = parseFloat(parts[1]);
+          if (Number.isFinite(parsedLat) && Number.isFinite(parsedLng)) {
+            locObj = { lat: parsedLat, lng: parsedLng };
+          }
+        }
+      }
+    }
+
+    if (!locObj) continue;
+
+    if (locObj.trailDate === routeDate && Array.isArray(locObj.dailyTrail) && locObj.dailyTrail.length > 0) {
+      const validTrail: FleetTrailPoint[] = locObj.dailyTrail
+        .filter(
+          (pt: any) =>
+            pt &&
+            Number.isFinite(Number(pt.lat)) &&
+            Number.isFinite(Number(pt.lng))
+        )
+        .map((pt: any) => ({
+          lat: Number(pt.lat),
+          lng: Number(pt.lng),
+          at: String(pt.at || locObj.updatedAt || u.location_updated_at || ''),
+          speedKmH: Number(pt.speedKmH || 0),
+        }));
+      if (validTrail.length > 0) {
+        trailsByEmployee[empId] = validTrail;
+      }
+    }
+
+    const lat = Number(locObj.lat);
+    const lng = Number(locObj.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) continue;
+
+    const updatedAt = String(locObj.updatedAt || u.location_updated_at || '');
+    const updatedMs = updatedAt ? new Date(updatedAt).getTime() : 0;
+
+    telemetryByEmployee[empId] = {
+      userId: empId,
+      name: u.name || 'Colaborador',
+      lat,
+      lng,
+      speedKmH: Number(locObj.speedKmH || 0),
+      accuracy: Number(locObj.accuracy || 0),
+      status:
+        locObj.status === 'em_atendimento'
+          ? 'em_atendimento'
+          : locObj.status === 'estacionado'
+          ? 'estacionado'
+          : 'deslocamento',
+      currentClientName: locObj.currentClientName || null,
+      batteryLevel:
+        locObj.batteryLevel !== undefined && locObj.batteryLevel !== null
+          ? Number(locObj.batteryLevel)
+          : null,
+      isCharging: typeof locObj.isCharging === 'boolean' ? locObj.isCharging : null,
+      updatedAt,
+      isLive: updatedMs > 0 && nowMs - updatedMs < 300000,
+    };
+  }
+
+  return { telemetryByEmployee, trailsByEmployee };
+}
+
+/**
+ * Mescla múltiplos mapas de telemetria (banco, API HTTP e WebSocket Presence) mantendo
+ * sempre a leitura mais recente por colaborador.
+ */
+export function mergeTelemetryMaps(
+  ...sources: Array<Record<string, FleetTelemetryEntry | any> | null | undefined>
+): Record<string, FleetTelemetryEntry> {
+  const merged: Record<string, FleetTelemetryEntry> = {};
+  const nowMs = Date.now();
+
+  for (const src of sources) {
+    if (!src || typeof src !== 'object') continue;
+    for (const [key, raw] of Object.entries(src)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const userId = String(raw.userId || key);
+      const lat = Number(raw.lat);
+      const lng = Number(raw.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) continue;
+
+      const updatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt : '';
+      const incomingMs = updatedAt ? new Date(updatedAt).getTime() : 0;
+      const existing = merged[userId];
+      const existingMs = existing?.updatedAt ? new Date(existing.updatedAt).getTime() : 0;
+
+      if (!existing || incomingMs >= existingMs) {
+        merged[userId] = {
+          userId,
+          name: raw.name || existing?.name,
+          lat,
+          lng,
+          speedKmH: Number(raw.speedKmH || 0),
+          accuracy: Number(raw.accuracy || 0),
+          status:
+            raw.status === 'em_atendimento'
+              ? 'em_atendimento'
+              : raw.status === 'estacionado'
+              ? 'estacionado'
+              : 'deslocamento',
+          currentClientName: raw.currentClientName ?? null,
+          batteryLevel:
+            raw.batteryLevel !== undefined && raw.batteryLevel !== null
+              ? Number(raw.batteryLevel)
+              : existing?.batteryLevel ?? null,
+          isCharging:
+            typeof raw.isCharging === 'boolean' ? raw.isCharging : existing?.isCharging ?? null,
+          updatedAt: updatedAt || existing?.updatedAt || '',
+          isLive: Boolean(raw.isLive) || (incomingMs > 0 && nowMs - incomingMs < 300000),
+        };
+      }
+    }
+  }
+
+  return merged;
+}
+
 export type LiveAlertType =
   | 'remote_finish'
   | 'visit_too_fast'
@@ -445,6 +628,12 @@ export function buildLiveOperationsSnapshot(params: {
     });
   }
 
+  // Indexa todos os clientes por ID para recuperar nome/endereço/coordenadas mesmo em visitas avulsas ou fora do dia da rota
+  const clientById = new Map<string, any>();
+  for (const c of clients || []) {
+    if (c?.id) clientById.set(String(c.id), c);
+  }
+
   // Inclui também qualquer employee_id encontrado nos clientes ativos ou visitas do dia caso não esteja na lista base
   for (const c of clients || []) {
     if (c?.employee_id && !employeeMap.has(String(c.employee_id))) {
@@ -453,6 +642,29 @@ export function buildLiveOperationsSnapshot(params: {
         name: 'Responsável da Rota',
         role: 'employee',
       });
+    }
+  }
+  for (const v of visits || []) {
+    if (v?.employee_id && !employeeMap.has(String(v.employee_id))) {
+      employeeMap.set(String(v.employee_id), {
+        id: String(v.employee_id),
+        name: 'Responsável pelo Atendimento',
+        role: 'employee',
+      });
+    }
+  }
+
+  // Pré-computa quais client_ids já estão agendados hoje em alguma rota regular para não duplicar visitas
+  const scheduledTodayClientIds = new Set<string>();
+  for (const client of clients || []) {
+    if (!client || client.active === false || !client.employee_id) continue;
+    const visitDays: string[] = parseJsonArraySafe(client.visit_days).map(String);
+    const extraVisits: any[] = parseJsonArraySafe(client.extra_visits);
+    const isMovedAway = extraVisits.some((v: any) => typeof v === 'string' && v.includes(':from:') && v.split(':from:')[1] === routeDate);
+    if (isMovedAway) continue;
+    const extraDates = extraVisits.map((v: any) => (typeof v === 'string' ? v.split(':from:')[0] : String(v)));
+    if (visitDays.includes(weekdayName) || extraDates.includes(routeDate)) {
+      scheduledTodayClientIds.add(String(client.id));
     }
   }
 
@@ -534,6 +746,27 @@ export function buildLiveOperationsSnapshot(params: {
       })),
     ];
 
+    // Inclui também visitas concluídas hoje por este colaborador em clientes fora da rota regular do dia (ex.: antecipação, teste ou encaixe)
+    const combinedIds = new Set(combinedRaw.map((item) => item.id));
+    const empVisitsForExtras = visitsByEmployeeId.get(empId) || [];
+    for (const v of empVisitsForExtras) {
+      const cId = v?.client_id ? String(v.client_id) : '';
+      if (!cId || combinedIds.has(cId)) continue;
+      // Se esse cliente já está agendado na rota de hoje de outro colaborador, deixa aparecer na rota do titular
+      if (scheduledTodayClientIds.has(cId)) continue;
+      const clientRec = clientById.get(cId);
+      combinedIds.add(cId);
+      combinedRaw.push({
+        id: cId,
+        clientName: String(clientRec?.name || 'Cliente'),
+        address: String(clientRec?.address || ''),
+        phone: clientRec?.phone || '',
+        location: clientRec?.location,
+        isOneOffJob: false,
+        raw: clientRec || { id: cId },
+      });
+    }
+
     if (savedOrder.length > 0) {
       combinedRaw.sort((a, b) => {
         const ia = savedOrder.indexOf(a.id);
@@ -604,9 +837,23 @@ export function buildLiveOperationsSnapshot(params: {
           globalDurations.push(durationMin);
         }
 
-        const isRemote = Boolean(timing?.finishedRemotely || remoteInfo?.finishedRemotely);
-        const finishDist = timing?.finishDistanceMeters ?? remoteInfo?.finishDistanceMeters ?? null;
-        const noGpsStay = Boolean(remoteInfo?.noGpsStayDetected);
+        const visitCoords = parseCoordinates(visit?.location);
+        const directDistanceMeters =
+          visitCoords && coords
+            ? Math.round(calculateDistanceMeters(visitCoords.lat, visitCoords.lng, coords.lat, coords.lng))
+            : null;
+        const finishDist =
+          timing?.finishDistanceMeters ??
+          remoteInfo?.finishDistanceMeters ??
+          (directDistanceMeters !== null && directDistanceMeters > 150 ? directDistanceMeters : null);
+        const isRemote = Boolean(
+          timing?.finishedRemotely ||
+            remoteInfo?.finishedRemotely ||
+            (directDistanceMeters !== null && directDistanceMeters > 150)
+        );
+        const noGpsStay = Boolean(
+          remoteInfo?.noGpsStayDetected || (isRemote && !timing?.arrivedAt)
+        );
 
         if (isRemote) {
           flags.push('remote_finish');
@@ -833,11 +1080,12 @@ export function buildLiveOperationsSnapshot(params: {
 
       if (pastWorkdayWithPending || lateAfternoonProjectedOvertime || lateMorningZeroProgress) {
         isDelayed = true;
+        const etaLabel = formatEstimatedFinishLabel(estimatedFinishIso, now);
         const reasonDesc = pastWorkdayWithPending
           ? `${emp.name} ainda tem ${pendingCount} de ${scheduledCount} cliente(s) pendente(s) após as ${String(thresholds.workdayEndHour).padStart(2, '0')}:00.`
           : lateMorningZeroProgress
           ? `${emp.name} ainda não concluiu nenhum dos ${scheduledCount} atendimentos previstos hoje.`
-          : `${emp.name} tem ${pendingCount} pendente(s) — previsão de término às ${formatTimeHHMM(estimatedFinishIso)} (após as ${String(thresholds.workdayEndHour).padStart(2, '0')}:00).`;
+          : `${emp.name} tem ${pendingCount} pendente(s) — previsão de término ${etaLabel.includes('às') ? etaLabel : `às ${etaLabel}`} (após as ${String(thresholds.workdayEndHour).padStart(2, '0')}:00).`;
 
         empAlerts.push({
           id: `delay_${empId}`,
@@ -850,7 +1098,7 @@ export function buildLiveOperationsSnapshot(params: {
             ? 'Clientes pendentes no fim do dia'
             : 'Rota com risco de atraso',
           description: reasonDesc,
-          metricLabel: `${pendingCount} pendente(s) · Prev. ${formatTimeHHMM(estimatedFinishIso)}`,
+          metricLabel: `${pendingCount} pendente(s) · Prev. ${etaLabel}`,
           timestampIso: now.toISOString(),
           coords: currentCoords,
         });

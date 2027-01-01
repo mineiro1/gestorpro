@@ -254,28 +254,29 @@ export default function Employees() {
                     </td>
                     <td className="py-3.5 px-5">
                       <div className="flex justify-end items-center gap-1.5">
-                        {employee.last_location && (
+                        {(employee.whatsapp_settings?.fleet_telemetry || employee.last_location) && (
                           <button
                             onClick={() => {
+                              const rawLoc = employee.whatsapp_settings?.fleet_telemetry || employee.last_location;
                               let lat, lng;
-                              if (typeof employee.last_location === 'object' && employee.last_location !== null) {
-                                  lat = employee.last_location.lat;
-                                  lng = employee.last_location.lng;
-                              } else if (typeof employee.last_location === 'string') {
+                              if (typeof rawLoc === 'object' && rawLoc !== null) {
+                                  lat = rawLoc.lat;
+                                  lng = rawLoc.lng;
+                              } else if (typeof rawLoc === 'string') {
                                   try {
-                                    const parsed = JSON.parse(employee.last_location);
+                                    const parsed = JSON.parse(rawLoc);
                                     if (parsed && parsed.lat) {
                                         lat = parsed.lat;
                                         lng = parsed.lng;
                                     } else {
-                                        const parts = employee.last_location.split(',');
+                                        const parts = rawLoc.split(',');
                                         if (parts.length >= 2) {
                                           lat = parseFloat(parts[0]);
                                           lng = parseFloat(parts[1]);
                                         }
                                     }
                                   } catch (e) {
-                                      const parts = employee.last_location.split(',');
+                                      const parts = rawLoc.split(',');
                                       if (parts.length >= 2) {
                                         lat = parseFloat(parts[0]);
                                         lng = parseFloat(parts[1]);

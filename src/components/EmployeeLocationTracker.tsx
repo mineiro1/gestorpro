@@ -3,6 +3,7 @@ import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { MapPin, BatteryCharging, ShieldCheck, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { getApiUrl } from '../lib/apiConfig';
+import { getAuthHeaders } from '../lib/authFetch';
 import { useAuth } from '../contexts/AuthContext';
 import { fleetRealtimeService, TechnicianTelemetry } from '../lib/fleetRealtime';
 import {
@@ -88,9 +89,13 @@ async function postTelemetryPayload(
     return response.status >= 200 && response.status < 300;
   }
 
+  const authHeaders = await getAuthHeaders().catch(() => ({} as Record<string, string>));
   const res = await fetch(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
     keepalive: true,
     body: JSON.stringify(payload),
   });
@@ -297,24 +302,37 @@ export default function EmployeeLocationTracker() {
         writePendingQueue(nextQueue);
 
         try {
+          const { data: currentRow } = await supabase
+            .from('users')
+            .select('whatsapp_settings')
+            .eq('id', telemetry.userId)
+            .maybeSingle();
+          const existingWa =
+            currentRow?.whatsapp_settings && typeof currentRow.whatsapp_settings === 'object'
+              ? currentRow.whatsapp_settings
+              : {};
           await supabase
             .from('users')
             .update({
-              last_location: {
-                lat: telemetry.lat,
-                lng: telemetry.lng,
-                accuracy: telemetry.accuracy,
-                speedKmH: telemetry.speedKmH,
-                heading: telemetry.heading,
-                status: telemetry.status,
-                currentClientName: telemetry.currentClientName,
-                trackingMode: telemetry.trackingMode,
-                motionState: telemetry.motionState,
-                simulated: telemetry.simulated,
-                batteryLevel: telemetry.batteryLevel,
-                isCharging: telemetry.isCharging,
+              whatsapp_settings: {
+                ...existingWa,
+                fleet_telemetry: {
+                  lat: telemetry.lat,
+                  lng: telemetry.lng,
+                  accuracy: telemetry.accuracy,
+                  speedKmH: telemetry.speedKmH,
+                  heading: telemetry.heading,
+                  status: telemetry.status,
+                  currentClientName: telemetry.currentClientName,
+                  trackingMode: telemetry.trackingMode,
+                  motionState: telemetry.motionState,
+                  simulated: telemetry.simulated,
+                  batteryLevel: telemetry.batteryLevel,
+                  isCharging: telemetry.isCharging,
+                  updatedAt: nowIso,
+                  trailDate: getLocalDateYMD(),
+                },
               },
-              location_updated_at: nowIso,
             })
             .eq('id', telemetry.userId);
         } catch {}
@@ -440,9 +458,69 @@ export default function EmployeeLocationTracker() {
     window.addEventListener('online', handleOnline);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
+    const captureForegroundWebViewFix = (force = false) => {
+      if (!isMounted || typeof navigator === 'undefined' || !('geolocation' in navigator)) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          if (!isMounted) return;
+          transmitPresence(
+            {
+              latitude: pos.coords.latitude,
+              longitude: pos.coords.longitude,
+              accuracy: pos.coords.accuracy || 0,
+              speed: pos.coords.speed ?? null,
+              bearing: pos.coords.heading ?? null,
+              altitude: pos.coords.altitude ?? null,
+              time: pos.timestamp || Date.now(),
+              simulated: false,
+              motionState: pos.coords.speed && pos.coords.speed >= 1 ? 'moving' : 'stationary',
+            },
+            force
+          );
+        },
+        () => {
+          // Fallback para rede/Wi-Fi dentro da WebView
+          navigator.geolocation.getCurrentPosition(
+            (pos2) => {
+              if (!isMounted) return;
+              transmitPresence(
+                {
+                  latitude: pos2.coords.latitude,
+                  longitude: pos2.coords.longitude,
+                  accuracy: pos2.coords.accuracy || 0,
+                  speed: pos2.coords.speed ?? null,
+                  bearing: pos2.coords.heading ?? null,
+                  altitude: pos2.coords.altitude ?? null,
+                  time: pos2.timestamp || Date.now(),
+                  simulated: false,
+                  motionState: pos2.coords.speed && pos2.coords.speed >= 1 ? 'moving' : 'stationary',
+                },
+                force
+              );
+            },
+            () => {},
+            { enableHighAccuracy: false, maximumAge: 60000, timeout: 15000 }
+          );
+        },
+        { enableHighAccuracy: true, maximumAge: 15000, timeout: 10000 }
+      );
+    };
+
     const startTrackingPipeline = async () => {
       const nativeStarted = await ensureNativeServiceHealthy(true);
-      if (nativeStarted || !isMounted) return;
+      if (!isMounted) return;
+
+      if (nativeStarted) {
+        // Mesmo com o serviço nativo Android rodando em 2º plano, envia um fix imediato
+        // e a cada 45s enquanto o app está aberto na tela para alimentar o Presence ao vivo instantaneamente
+        captureForegroundWebViewFix(true);
+        fallbackHeartbeatTimer = window.setInterval(() => {
+          if (!isMounted) return;
+          captureForegroundWebViewFix(true);
+        }, STATIONARY_HEARTBEAT_MS);
+        return;
+      }
 
       // Fallback para Web, iOS ou APKs anteriores sem o serviço nativo headless
       nativeBackgroundGeolocation
