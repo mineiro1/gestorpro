@@ -3,6 +3,7 @@ import { PushNotifications, Token, PushNotificationSchema, ActionPerformed } fro
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { supabase } from './supabase';
 import { getApiUrl } from './apiConfig';
+import { getAuthHeaders } from './authFetch';
 
 export interface PushNotificationHandlers {
   onNavigate?: (url: string) => void;
@@ -127,9 +128,10 @@ export async function syncStoredFcmToken(userId?: string | null, adminId?: strin
 
   try {
     // 1. Enviar para a API /api/notifications/register-device para salvar na lista de múltiplos dispositivos
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
     fetch(getApiUrl('/api/notifications/register-device'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         userId,
         adminId: adminId || null,
@@ -241,9 +243,10 @@ export async function initCapacitorPushNotifications(
       if (userProfile?.uid && userProfile.role !== 'client') {
         try {
           // 1. Enviar para a API de registro de múltiplos dispositivos
+          const regHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
           fetch(getApiUrl('/api/notifications/register-device'), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: regHeaders,
             body: JSON.stringify({
               userId: userProfile.uid,
               adminId: userProfile.adminId || userProfile.admin_id || null,
@@ -406,9 +409,10 @@ export async function notifyAdminAttendanceFinished(params: {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
 
+    const visitHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
     const res = await fetch(getApiUrl('/api/notifications/notify-visit-completion'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: visitHeaders,
       body: JSON.stringify(params),
       keepalive: true,
       signal: controller.signal
@@ -427,9 +431,10 @@ export async function notifyAdminAttendanceFinished(params: {
  */
 export async function sendTestPushNotification(adminId: string): Promise<{ success: boolean; message?: string }> {
   try {
+    const testHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
     const res = await fetch(getApiUrl('/api/notifications/test-push'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: testHeaders,
       body: JSON.stringify({ adminId, userId: adminId }),
     });
     return await res.json();

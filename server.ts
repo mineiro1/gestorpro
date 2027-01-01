@@ -2,6 +2,7 @@ import express from "express";
 import { createServer as createViteServer } from "vite";
 import path from "path";
 import cors from "cors";
+import compression from "compression";
 import { MercadoPagoConfig, Preference, Payment } from "mercadopago";
 import * as dotenv from 'dotenv';
 import fs from 'fs';
@@ -11,11 +12,17 @@ import { createClient } from '@supabase/supabase-js';
 dotenv.config();
 
 import { getBrazilianPhoneVariations } from './src/lib/phoneUtils';
-import { registerNfseRoutes } from './server/nfseService';
+import { authenticateRequest, registerNfseRoutes, sanitizeIdSegment, type AuthenticatedActor } from './server/nfseService';
 import { registerPartnerRoutes } from './server/partnersService';
+import { registerWaterTestRoutes } from './server/waterTestAnalyzer';
+import { registerQuoteRoutes } from './server/quotesService';
 
-const supabaseUrl = process.env.VITE_SUPABASE_URL || 'https://fgmmvrvudozzwqzsztwo.supabase.co';
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZnbW12cnZ1ZG96endxenN6dHdvIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3OTA1MjMzMSwiZXhwIjoyMDk0NjI4MzMxfQ.iB9iF3aoumsNtywpLZL_QjrBzR8QPWw7GGWQ6-Yx-Ik';
+const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
+const supabaseServiceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+
+if (!supabaseUrl || !supabaseServiceKey) {
+  console.error('[Server] VITE_SUPABASE_URL ou SUPABASE_SERVICE_ROLE_KEY não configurados nas variáveis de ambiente.');
+}
 
 import { initializeApp, cert, getApps } from 'firebase-admin/app';
 import { getMessaging } from 'firebase-admin/messaging';
@@ -24,7 +31,7 @@ try {
   if (getApps().length > 0) {
     fcmInitialized = true;
   } else {
-    let serviceAccount = null;
+    let serviceAccount: any = null;
     if (fs.existsSync('./service-account.json')) {
       try {
         serviceAccount = JSON.parse(fs.readFileSync('./service-account.json', 'utf8'));
@@ -36,38 +43,30 @@ try {
       } catch (e) {}
     }
 
-    if (!serviceAccount || !serviceAccount.private_key) {
-      serviceAccount = {
-        type: "service_account",
-        project_id: "gestorpro-7d98c",
-        private_key_id: "fbd5e57675835fa590994a15c3ac0404557262d8",
-        private_key: "-----BEGIN PRIVATE KEY-----\nMIIEvwIBADANBgkqhkiG9w0BAQEFAASCBKkwggSlAgEAAoIBAQC8T3VtwP1slyxS\nHQj71quHQgr1E9N6rxERW9GK0KO78STZkwdCK9pihg9UQKjsmbrFC+f4WqJgSq4C\nz+niWPcALuVO0DMrjQbl90WD7K8H/P/x37vZin3Xp49AoeuPriULDvcCTG98vtlH\noTTpYalfUAlqZuYy0M1TzZKl1qWE55+4vKXsxB/+jbncWKTHz7+o4Vk16DVDTAV8\ntB8fBBg/uG+XPJV709p6ggkd7+pxWfTgMLoQdAjDtxH4unmSPX7b33MvoeMH8un9\nOxcfKAZyHcjgDvXbGvjKnUMEO/AcDiE8O8SDwONVm1X6ppVtmapfGMF1oUZsQtYC\nph1I3t4TAgMBAAECggEAHZ5R1gV41s+gRPoUI6hMKmYU2x9XMADBKn3Ko47VcgYn\nyaD6j0nee4iieJoC99PmMIAC6Gk5CPQ2EnMpUlSz5O97Wb4djkgMQbd2050ymosM\nprqODVVfHcBZI81UA7FcWjTsXQwwrOpHuqB8dgjKXxdzo6yzoGJ/KSM4YaU1O4X9\nhgQtk+LDfjOK+5I7NLksRK1WsdiRT9TJQZn3L73n/DBaO9ZGs28qc31hw9ftxdYz\ni9AOmzg3FlLgDlWfQhXnufJ+ux46moHMitQ3l+IyKY9Atwk55wDpFbOWAqCERx3x\nqiejT0iFeBJSsm9iSOMt8h7u7TBVL7Tsm92HEA/iQQKBgQDzW25nFgCaAcYlIaM6\ndRmf3bQtx4UHwe+vNezEOA4rJ83GEGhtILN1E0bMUESX0bZD9uBw4Eop2vYfcMaI\npRJlB1K9IMNZbPyM63661spcKaqEZ/fu30O8OWSpkGkWaVRZHH85m+t/7c/vCFl7\neHqybiK35YNpb2PKoU8qDIfW6QKBgQDGF+yBMljY6aGBFPqWKHt9IKsmFkp2grMI\nu1MCDK7OJYSUXMuNJNcirhCwTkXbLDTka0K3LQORQuft1P/SiRqQvopPZkPSZ0uf\nBAIJh5np91p5qJ6BETp5si93nywvPUASB9zKtXjiP5EetQ5M6Y+mQE/qEazBRVZY\nJpOTCOhnmwKBgQCMUjMls7UjGFTFglDZWz4sRS0onHwjjfsDn2dneR8KWUg4path\nCVMQ9c2D7+CtXdnn9IlT7LA21C/Iz0Fa9zvVD1TxAtxBSyuQohWP7FwAqnHNKRn4\nHbqz5LAbac5+gruFKn5dnH89Y8XbAYh/PmgZTJIuUWPlvrne1AaOq20ESQKBgQCA\nMHch3BzWscmLqLHIfgX7oSpgCUjCjC2jVuWOi/qK+IhlIe+vNMnrbUzrapuWC3Nm\n5WpU81I9rFg99fpemc6RIFyMqRb2j1XGX2eaFyAo4aKw28dGqol2uzIwbNbA8xgF\nEwV0QB8r+grFHlFUwEfvQ+rzA+ERaPdJMB2LptYORQKBgQCvJc6MOwytTWZKUC9D\nSbDb12QttP8UaIoj86dXB2A7H+rF1UhbdEunLmnVYgeR8szAWxUexgfC7Ui+48ZS\nG4ltlzUlHOUFPine5JlfEmEfBoPA8+suiKJJCRH79sx7olnugA1NouryKV/JKaSn\nWfhdQ4sm1OPnPvhu8PuVDpVcHA==\n-----END PRIVATE KEY-----\n",
-        client_email: "firebase-adminsdk-fbsvc@gestorpro-7d98c.iam.gserviceaccount.com",
-        client_id: "115774516866623649136",
-        auth_uri: "https://accounts.google.com/o/oauth2/auth",
-        token_uri: "https://oauth2.googleapis.com/token",
-        auth_provider_x509_cert_url: "https://www.googleapis.com/oauth2/v1/certs",
-        client_x509_cert_url: "https://www.googleapis.com/robot/v1/metadata/x509/firebase-adminsdk-fbsvc%40gestorpro-7d98c.iam.gserviceaccount.com",
-        universe_domain: "googleapis.com"
-      };
+    if (serviceAccount && serviceAccount.private_key) {
+      initializeApp({
+        credential: cert(serviceAccount)
+      });
+      fcmInitialized = true;
+      console.log("Firebase Admin Initialized for Push Notifications (Project: " + serviceAccount.project_id + ")");
+    } else {
+      console.warn("[Push Server] FIREBASE_SERVICE_ACCOUNT não configurado; notificações push FCM desativadas até configurar o segredo.");
     }
-
-    initializeApp({
-      credential: cert(serviceAccount)
-    });
-    fcmInitialized = true;
-    console.log("Firebase Admin Initialized for Push Notifications (Project: " + serviceAccount.project_id + ")");
   }
 } catch (e: any) {
   console.log("Error initializing Firebase Admin:", e.message);
 }
 
-const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false
+const supabaseAdmin = createClient(
+  supabaseUrl || 'https://placeholder.supabase.co',
+  supabaseServiceKey || 'missing-service-role-key',
+  {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false
+    }
   }
-});
+);
 
 process.on('uncaughtException', (err) => {
   console.error('[Process] Uncaught Exception:', err);
@@ -83,6 +82,17 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || parsedPort || 3000;
 
   app.use(cors());
+  // Compressão HTTP Gzip/Deflate para JS, CSS, HTML e respostas JSON (reduz ~70-80% do tráfego no Render)
+  app.use(compression({
+    threshold: 1024,
+    level: 6,
+    filter: (req, res) => {
+      if (req.headers['x-no-compression']) return false;
+      const contentType = String(res.getHeader('Content-Type') || '');
+      if (contentType.includes('text/event-stream')) return false;
+      return compression.filter(req, res);
+    },
+  }));
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
@@ -91,20 +101,81 @@ async function startServer() {
     next();
   });
 
+  const requireAuth = async (
+    req: express.Request,
+    res: express.Response,
+    allowedRoles?: Array<AuthenticatedActor['role']>
+  ): Promise<AuthenticatedActor | null> => {
+    const actor = await authenticateRequest(req, supabaseAdmin);
+    if (!actor) {
+      res.status(401).json({ success: false, error: 'Autenticação obrigatória.' });
+      return null;
+    }
+    if (allowedRoles && !allowedRoles.includes(actor.role)) {
+      res.status(403).json({ success: false, error: 'Permissão insuficiente para esta ação.' });
+      return null;
+    }
+    return actor;
+  };
+
+  const hasValidCronSecret = (req: express.Request): boolean => {
+    const configured = (process.env.CRON_SECRET || '').trim();
+    if (!configured) return false;
+    const headerSecret = String(req.headers['x-cron-secret'] || '').trim();
+    const authHeader = String(req.headers.authorization || '');
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const candidate = headerSecret || bearer;
+    if (!candidate || candidate.length !== configured.length) return false;
+    try {
+      return crypto.timingSafeEqual(Buffer.from(candidate), Buffer.from(configured));
+    } catch {
+      return false;
+    }
+  };
+
+  const isSafeExternalHttpUrl = (rawUrl: string): boolean => {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+      const host = parsed.hostname.toLowerCase();
+      if (
+        !host ||
+        host === 'localhost' ||
+        host === '0.0.0.0' ||
+        host === '::1' ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        host === 'metadata.google.internal' ||
+        /^127\./.test(host) ||
+        /^10\./.test(host) ||
+        /^169\.254\./.test(host) ||
+        /^192\.168\./.test(host) ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+        /^fc|^fd|^fe80/i.test(host)
+      ) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   // API Routes
   app.get("/api/health", (req, res) => {
     res.status(200).json({ status: "ok", uptime: Math.floor(process.uptime()), timestamp: new Date().toISOString() });
   });
 
   app.get("/api/test-db", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin']);
+    if (!actor) return;
     try {
-      // test if we can read users without auth
       const { data, error } = await supabaseAdmin.from("users").select("id").limit(1);
       if (error) {
-         return res.json({ status: "error", message: error.message, code: error.code, usingServiceKey: !!process.env.SUPABASE_SERVICE_ROLE_KEY });
+         return res.json({ status: "error", message: error.message, code: error.code });
       }
-      return res.json({ status: "success", rows: data.length, usingServiceKey: !!process.env.SUPABASE_SERVICE_ROLE_KEY });
-    } catch(e) {
+      return res.json({ status: "success", rows: data.length });
+    } catch(e: any) {
       return res.json({ status: "exception", message: e.message });
     }
   });
@@ -116,7 +187,14 @@ async function startServer() {
   if (!fs.existsSync(uploadsDir)) {
     try { fs.mkdirSync(uploadsDir, { recursive: true }); } catch(e) {}
   }
-  app.use('/uploads', express.static(path.join(process.cwd(), 'public', 'uploads')));
+  app.use('/uploads', express.static(path.join(process.cwd(), 'public', 'uploads'), {
+    maxAge: '30d',
+    etag: true,
+    lastModified: true,
+    setHeaders: (res) => {
+      res.setHeader('Cache-Control', 'public, max-age=2592000');
+    },
+  }));
 
   const expensesDataDir = path.join(process.cwd(), 'data');
   if (!fs.existsSync(expensesDataDir)) {
@@ -125,6 +203,8 @@ async function startServer() {
 
   // 1. Upload de Comprovante de Despesa (Câmera ou Galeria)
   app.post("/api/expenses/upload-receipt", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager']);
+    if (!actor) return;
     try {
       const { fileBase64, fileName, mimeType } = req.body;
       if (!fileBase64) {
@@ -207,8 +287,11 @@ async function startServer() {
 
   // 2. Buscar Despesas da Empresa (Leitura direta e autoritativa da tabela no banco de dados)
   app.get("/api/expenses", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager']);
+    if (!actor) return;
     try {
-      const adminId = (req.query.adminId as string) || '698dfcdd-7c91-4df5-aaee-eae9e67f15ae';
+      const adminId = actor.adminId;
+      const safeAdminFileId = sanitizeIdSegment(adminId) || 'default';
       const isTableReady = await checkExpensesTableExists();
 
       // Fonte de Verdade Primária e Absoluta: Tabela 'expenses' no Supabase
@@ -234,7 +317,7 @@ async function startServer() {
             }));
 
             // Mantém backup em disco sincronizado com a verdade do banco
-            const diskFile = path.join(expensesDataDir, `expenses_${adminId}.json`);
+            const diskFile = path.join(expensesDataDir, `expenses_${safeAdminFileId}.json`);
             try {
               fs.writeFileSync(diskFile, JSON.stringify(list, null, 2), 'utf8');
             } catch {}
@@ -290,13 +373,17 @@ async function startServer() {
 
   // 3. Cadastrar ou Atualizar Despesa (Salva em tabela no banco de dados e notifica aparelhos)
   app.post("/api/expenses", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager']);
+    if (!actor) return;
     try {
       const expense = req.body;
-      const adminId = expense.adminId || '698dfcdd-7c91-4df5-aaee-eae9e67f15ae';
+      const adminId = actor.adminId;
+      const safeAdminFileId = sanitizeIdSegment(adminId) || 'default';
       const expenseId = expense.id || `exp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
       const fullExpense = {
         ...expense,
+        adminId,
         id: expenseId,
         created_at: expense.created_at || new Date().toISOString()
       };
@@ -357,7 +444,7 @@ async function startServer() {
           .eq('id', adminId);
 
         // Grava no backup em disco
-        const diskFile = path.join(expensesDataDir, `expenses_${adminId}.json`);
+        const diskFile = path.join(expensesDataDir, `expenses_${safeAdminFileId}.json`);
         fs.writeFileSync(diskFile, JSON.stringify(currentList, null, 2), 'utf8');
       } catch (uErr: any) {
         console.warn('[Expenses API] Erro ao atualizar users:', uErr.message);
@@ -382,13 +469,16 @@ async function startServer() {
 
   // 4. Deletar Despesa no banco de dados (Exclusão total e imediata em todas as camadas)
   app.delete("/api/expenses/:id", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager']);
+    if (!actor) return;
     try {
       const { id } = req.params;
-      const adminId = (req.query.adminId as string) || (req.body?.adminId as string) || '698dfcdd-7c91-4df5-aaee-eae9e67f15ae';
+      const adminId = actor.adminId;
+      const safeAdminFileId = sanitizeIdSegment(adminId) || 'default';
 
-      // 1. Deletar da tabela 'expenses' (autoritativa)
+      // 1. Deletar da tabela 'expenses' (autoritativa e isolada por admin)
       try {
-        await supabaseAdmin.from('expenses').delete().eq('id', id);
+        await supabaseAdmin.from('expenses').delete().eq('id', id).eq('admin_id', adminId);
         console.log(`[Expenses API] Linha deletada da tabela 'expenses': ${id}`);
       } catch (e: any) {
         console.warn('[Expenses API] Erro ao deletar de expenses:', e.message);
@@ -447,7 +537,7 @@ async function startServer() {
             })
             .eq('id', adminId);
 
-          const diskFile = path.join(expensesDataDir, `expenses_${adminId}.json`);
+          const diskFile = path.join(expensesDataDir, `expenses_${safeAdminFileId}.json`);
           fs.writeFileSync(diskFile, JSON.stringify(updatedList, null, 2), 'utf8');
         }
       } catch (e: any) {
@@ -491,22 +581,23 @@ async function startServer() {
   // 4. Sem DDI sem 9: DDD + 8 dígitos (ex: 1187654321)
   app.post("/api/auth/client-resolve", async (req, res) => {
     try {
-      const { login, password } = req.body;
-      if (!login) {
-        return res.status(400).json({ success: false, message: "Login não informado" });
+      const { login, password } = req.body || {};
+      const cleanLogin = String(login || '').trim();
+      const targetPassword = String(password || '').trim();
+      if (!cleanLogin || !targetPassword) {
+        return res.status(400).json({ success: false, message: "Login e senha são obrigatórios." });
       }
 
-      const cleanLogin = String(login).trim();
       // Se for email corporativo/pessoal que não é do portal do cliente (ex: servincg@gmail.com)
       if (cleanLogin.includes('@') && !cleanLogin.endsWith('@gestaopro.com') && !cleanLogin.endsWith('@serviplay.com')) {
         return res.json({ success: false, reason: "standard_email" });
       }
 
       const loginVariations = getBrazilianPhoneVariations(cleanLogin).all;
-      const passVariations = password ? getBrazilianPhoneVariations(String(password).trim()).all : [];
+      const passVariations = getBrazilianPhoneVariations(targetPassword).all;
 
       // 1. Procurar em 'users'
-      const { data: allUsers, error: uErr } = await supabaseAdmin
+      const { data: allUsers } = await supabaseAdmin
         .from('users')
         .select('id, name, email, phone, role, client_id, active, admin_id');
 
@@ -516,24 +607,28 @@ async function startServer() {
         return loginVariations.includes(uPhone) || loginVariations.includes(uEmailPrefix);
       });
 
-      // 2. Se não encontrou em 'users', procurar em 'clients'
-      let matchedClient: any = null;
+      // 2. Se não encontrou em 'users', procurar em 'clients' para primeiro provisionamento
+      let wasJustProvisioned = false;
       if (!matchedUser) {
         const { data: allClients } = await supabaseAdmin
           .from('clients')
           .select('id, name, phone, email, active, admin_id');
 
-        matchedClient = allClients?.find(c => {
+        const matchedClient = allClients?.find(c => {
           const cPhone = (c.phone || '').replace(/\D/g, '');
           return loginVariations.includes(cPhone);
         });
 
         if (matchedClient) {
-          // Verifica se já tem usuário apontando para esse client_id
           matchedUser = allUsers?.find(u => u.client_id === matchedClient.id);
-          
+
           if (!matchedUser) {
-            // Cria o usuário para este cliente no auth e na tabela users
+            const clientPhoneVariations = getBrazilianPhoneVariations(matchedClient.phone || '').all;
+            const passwordMatchesClientPhone = passVariations.some(p => clientPhoneVariations.includes(p));
+            if (!passwordMatchesClientPhone) {
+              return res.json({ success: false, reason: "credentials_mismatch" });
+            }
+
             const primaryPhone = getBrazilianPhoneVariations(matchedClient.phone || cleanLogin).no55With9 || cleanLogin.replace(/\D/g, '');
             const clientEmail = `${primaryPhone}@gestaopro.com`;
             const defaultPassword = primaryPhone;
@@ -548,6 +643,7 @@ async function startServer() {
               });
               if (newAuth?.user) {
                 authUser = newAuth.user;
+                wasJustProvisioned = true;
               } else if (createAuthErr?.message?.includes('already registered')) {
                 const { data: existingList } = await supabaseAdmin.auth.admin.listUsers();
                 authUser = (existingList?.users as any[])?.find((u: any) => u.email === clientEmail);
@@ -572,56 +668,64 @@ async function startServer() {
       }
 
       if (!matchedUser) {
-        return res.json({ success: false, reason: "user_not_found" });
+        return res.json({ success: false, reason: "credentials_mismatch" });
       }
 
       if (matchedUser.active === false) {
         return res.status(403).json({ success: false, error: "Esta conta está desativada no momento. Entre em contato com a empresa." });
       }
 
-      // Se for cliente (ou tiver client_id associado)
+      // Somente resolve contas do portal do cliente
       if (matchedUser.role === 'client' || matchedUser.client_id) {
         const { data: authUserData } = await supabaseAdmin.auth.admin.getUserById(matchedUser.id);
         const authEmail = authUserData?.user?.email || matchedUser.email || `${matchedUser.phone}@gestaopro.com`;
+        const authCheckKey = process.env.VITE_SUPABASE_ANON_KEY || supabaseServiceKey;
+        const testClient = createClient(supabaseUrl, authCheckKey, {
+          auth: { autoRefreshToken: false, persistSession: false }
+        });
 
-        const userPhoneVariations = getBrazilianPhoneVariations(matchedUser.phone || '').all;
-        const targetPassword = password ? String(password).trim() : (matchedUser.phone || '123456');
+        // 1. Verifica a senha exata informada pelo usuário
+        const { data: directAuth, error: directErr } = await testClient.auth.signInWithPassword({
+          email: authEmail,
+          password: targetPassword
+        });
 
-        // Se a senha informada corresponde a qualquer uma das 4 variações do telefone do cliente,
-        // ou às variações digitadas no login:
-        const isPhoneMatch = passVariations.some(p => userPhoneVariations.includes(p) || loginVariations.includes(p)) ||
-                             userPhoneVariations.some(p => passVariations.includes(p));
-
-        if (isPhoneMatch || !password) {
-          // Atualiza a senha no Supabase Auth para a senha que o cliente digitou,
-          // garantindo login imediato sem nenhuma falha de credenciais!
-          await supabaseAdmin.auth.admin.updateUserById(matchedUser.id, {
-            password: targetPassword,
-            email_confirm: true
-          });
-
+        if (!directErr && directAuth?.user) {
           return res.json({
             success: true,
             email: authEmail,
-            password: targetPassword,
-            role: 'client',
-            user: matchedUser
+            role: 'client'
           });
-        } else {
-          // Se for senha customizada, valida no Supabase
-          const testClient = createClient(supabaseUrl, process.env.VITE_SUPABASE_ANON_KEY || '');
-          const { data: testAuth, error: testErr } = await testClient.auth.signInWithPassword({
-            email: authEmail,
-            password: targetPassword
-          });
+        }
 
-          if (!testErr && testAuth?.user) {
+        // 2. Se a senha digitada for uma das variações do telefone do cliente,
+        // só permite se a conta acabou de ser criada OU se a senha atual do usuário ainda for uma variação do próprio telefone
+        // (impede sobrescrever a senha de clientes que já definiram uma senha personalizada)
+        const userPhoneVariations = getBrazilianPhoneVariations(matchedUser.phone || '').all;
+        const isPhoneMatch = passVariations.some(p => userPhoneVariations.includes(p));
+
+        if (isPhoneMatch) {
+          let verifiedDefaultPhonePassword: string | null = wasJustProvisioned ? (userPhoneVariations[0] || targetPassword) : null;
+
+          if (!verifiedDefaultPhonePassword) {
+            for (const phoneCandidate of userPhoneVariations) {
+              const { data: varAuth, error: varErr } = await testClient.auth.signInWithPassword({
+                email: authEmail,
+                password: phoneCandidate
+              });
+              if (!varErr && varAuth?.user) {
+                verifiedDefaultPhonePassword = phoneCandidate;
+                break;
+              }
+            }
+          }
+
+          if (verifiedDefaultPhonePassword) {
             return res.json({
               success: true,
               email: authEmail,
-              password: targetPassword,
-              role: 'client',
-              user: matchedUser
+              password: verifiedDefaultPhonePassword,
+              role: 'client'
             });
           }
         }
@@ -630,7 +734,7 @@ async function startServer() {
       return res.json({ success: false, reason: "credentials_mismatch" });
     } catch (err: any) {
       console.error("[client-resolve] Erro:", err);
-      return res.status(500).json({ success: false, error: err.message });
+      return res.status(500).json({ success: false, error: "Erro interno ao validar credenciais." });
     }
   });
 
@@ -638,11 +742,7 @@ async function startServer() {
     try {
       const { title, price, quantity, adminId, email, origin } = req.body;
 
-      let mpToken = process.env.MP_ACCESS_TOKEN;
-      if (!mpToken || mpToken.length < 40) {
-        mpToken = "APP_USR-5520671839390863-031622-4f2fede32936291cc0567aebae0a319e-1434591190";
-      }
-      
+      const mpToken = (process.env.MP_ACCESS_TOKEN || '').trim();
       if (!mpToken) {
         console.error("No MP access token");
         return res.status(500).json({ error: "Mercado Pago access token not configured." });
@@ -1043,7 +1143,7 @@ setInterval(() => {
 
     try {
       const astracallsUrl = (waSettings?.astracallsUrl || process.env.ASTRACALLS_URL || 'https://calls.rspiscinas.app.br').trim().replace(/\/$/, '');
-      const astracallsApiKey = waSettings?.astracallsApiKey || process.env.ASTRACALLS_API_KEY || 'rs_piscinas_segredo_2026';
+      const astracallsApiKey = waSettings?.astracallsApiKey || process.env.ASTRACALLS_API_KEY || '';
       const astraSessionId = (waSettings?.astracallsSessionId && waSettings.astracallsSessionId !== '8090cca3add0b8eb3e41efb9eec363e4')
         ? waSettings.astracallsSessionId
         : '757dd05190fdb99d166f4e1651fb4963';
@@ -1429,8 +1529,11 @@ setInterval(() => {
   }, 4000);
 
   const handleGetChatMessages = async (req: any, res: any) => {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
     try {
-      const clientId = req.params?.clientId || req.body?.clientId || req.query?.clientId;
+      const requestedClientId = req.params?.clientId || req.body?.clientId || req.query?.clientId;
+      const clientId = actor.role === 'client' ? actor.clientId : requestedClientId;
       if (!clientId) return res.status(400).json({ error: "Missing clientId" });
 
       // Expurgar mensagens de sessões expiradas ou encerradas
@@ -1537,8 +1640,10 @@ setInterval(() => {
   app.post("/api/chat/sync-messages", handleGetChatMessages);
 
   app.get("/api/chat/session/:clientId", async (req, res) => {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
     try {
-      const { clientId } = req.params;
+      const clientId = actor.role === 'client' ? actor.clientId : req.params.clientId;
       if (!clientId) return res.status(400).json({ error: "Missing clientId" });
 
       const { data: allSessions, error } = await supabaseAdmin
@@ -1561,6 +1666,8 @@ setInterval(() => {
   });
 
   app.post("/api/chat/close", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager', 'employee']);
+    if (!actor) return;
     try {
       const { clientId, sessionId } = req.body;
       if (!clientId && !sessionId) return res.status(400).json({ error: "Missing clientId or sessionId" });
@@ -1593,8 +1700,13 @@ setInterval(() => {
   });
 
   app.post("/api/chat/session/ensure", async (req, res) => {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
     try {
-      const { clientId, adminId, employeeId, visitId } = req.body;
+      const { clientId: reqClientId, visitId } = req.body;
+      const clientId = actor.role === 'client' ? actor.clientId : reqClientId;
+      const adminId = actor.adminId;
+      const employeeId = actor.uid;
       if (!clientId) return res.status(400).json({ error: "Missing clientId" });
 
       const now = Date.now();
@@ -1674,6 +1786,8 @@ setInterval(() => {
   });
 
   app.post("/api/chat/upload", async (req, res) => {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
     try {
       const { mediaBase64, mimeType, fileName: customFileName } = req.body;
       if (!mediaBase64) {
@@ -1687,20 +1801,29 @@ setInterval(() => {
       const rawBase64 = mediaBase64.includes('base64,') ? mediaBase64.split('base64,')[1] : mediaBase64;
       const buffer = Buffer.from(rawBase64, 'base64');
 
+      const cleanMimeType = typeof mimeType === 'string' && mimeType.trim()
+        ? mimeType.split(';')[0].trim().toLowerCase()
+        : 'application/octet-stream';
+
       let ext = 'bin';
-      if (mimeType?.includes('png')) ext = 'png';
-      else if (mimeType?.includes('jpeg') || mimeType?.includes('jpg')) ext = 'jpg';
-      else if (mimeType?.includes('webp')) ext = 'webp';
-      else if (mimeType?.includes('mp4')) ext = 'mp4';
-      else if (mimeType?.includes('webm')) ext = 'webm';
-      else if (mimeType?.includes('ogg')) ext = 'ogg';
-      else if (mimeType?.includes('mp3') || mimeType?.includes('mpeg')) ext = 'mp3';
-      else if (mimeType?.includes('pdf')) ext = 'pdf';
+      if (cleanMimeType.includes('png')) ext = 'png';
+      else if (cleanMimeType.includes('jpeg') || cleanMimeType.includes('jpg')) ext = 'jpg';
+      else if (cleanMimeType.includes('webp')) ext = 'webp';
+      else if (cleanMimeType.includes('mp4') || cleanMimeType.includes('m4a') || cleanMimeType.includes('aac')) ext = 'mp4';
+      else if (cleanMimeType.includes('webm')) ext = 'webm';
+      else if (cleanMimeType.includes('ogg')) ext = 'ogg';
+      else if (cleanMimeType.includes('mp3') || cleanMimeType.includes('mpeg')) ext = 'mp3';
+      else if (cleanMimeType.includes('pdf')) ext = 'pdf';
 
       let fileName = '';
       if (customFileName && typeof customFileName === 'string') {
-        const sanitized = customFileName.trim().replace(/[^a-zA-Z0-9._-]/g, '_');
-        fileName = sanitized.endsWith(`.${ext}`) ? sanitized : `${sanitized}.${ext}`;
+        const sanitized = customFileName.trim().replace(/\.\.+/g, '_').replace(/[^a-zA-Z0-9._-]/g, '_');
+        const hasKnownAudioOrMediaExt = /\.(webm|ogg|mp4|m4a|mp3|png|jpg|jpeg|webp|pdf)$/i.test(sanitized);
+        if (hasKnownAudioOrMediaExt) {
+          fileName = sanitized.replace(/\.(webm|ogg|mp4|m4a|mp3)$/i, `.${ext}`);
+        } else {
+          fileName = `${sanitized}.${ext}`;
+        }
       } else {
         fileName = `${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
       }
@@ -1708,7 +1831,7 @@ setInterval(() => {
       const { error: uploadErr } = await supabaseAdmin.storage
         .from('chat-media')
         .upload(fileName, buffer, {
-          contentType: mimeType || 'application/octet-stream',
+          contentType: cleanMimeType,
           upsert: true
         });
 
@@ -1730,6 +1853,8 @@ setInterval(() => {
   });
 
   app.post("/api/chat/send", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager', 'employee']);
+    if (!actor) return;
     try {
       let { text, clientPhone, waSettings, messageId, sessionId, senderName, message_client_id, mediaBase64, mimeType, mediaUrl } = req.body;
       if ((!text && !mediaBase64 && !mediaUrl) || !clientPhone) return res.status(400).json({ error: "Missing fields" });
@@ -1873,7 +1998,7 @@ setInterval(() => {
       // 1. Provedor: AstraCalls
       if (provider === 'astracalls') {
         const astracallsUrl = (waSettings?.astracallsUrl || 'https://calls.rspiscinas.app.br').trim().replace(/\/$/, '');
-        const astracallsApiKey = waSettings?.astracallsApiKey || 'rs_piscinas_segredo_2026';
+        const astracallsApiKey = waSettings?.astracallsApiKey || process.env.ASTRACALLS_API_KEY || '';
         let sessionId = (waSettings?.astracallsSessionId && waSettings.astracallsSessionId !== '8090cca3add0b8eb3e41efb9eec363e4')
           ? waSettings.astracallsSessionId
           : '757dd05190fdb99d166f4e1651fb4963';
@@ -2376,30 +2501,64 @@ setInterval(() => {
   });
 
   app.post("/api/call/start", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager', 'employee']);
+    if (!actor) return;
     try {
-      const { clientId, phone, adminId } = req.body;
+      const { clientId, phone, clientName: requestedClientName } = req.body;
       if (!clientId && !phone) {
         return res.status(400).json({ error: "Missing clientId or phone" });
       }
 
       let rawNumber = '';
-      let clientName = 'Cliente';
+      let clientName = typeof requestedClientName === 'string' && requestedClientName.trim() ? requestedClientName.trim() : 'Cliente';
+      let resolvedClientId: string | null = null;
+
+      const actorAdminId = (actor.adminId || actor.uid || '').trim();
 
       if (clientId) {
-        const { data: client, error: clientErr } = await supabaseAdmin
+        const { data: client } = await supabaseAdmin
           .from('clients')
           .select('id, name, phone, admin_id')
           .eq('id', clientId)
-          .single();
+          .eq('admin_id', actorAdminId)
+          .maybeSingle();
 
-        if (client && client.phone) {
-          clientName = client.name || clientName;
-          rawNumber = client.phone;
+        if (client) {
+          resolvedClientId = client.id;
+          if (client.name && String(client.name).trim()) {
+            clientName = String(client.name).trim();
+          }
+          if (client.phone) {
+            rawNumber = client.phone;
+          }
         }
       }
 
       if (!rawNumber && phone) {
         rawNumber = phone;
+      }
+
+      // Se ainda não temos o nome real do cliente (ex: ligação feita apenas por telefone), tenta localizar na base do admin
+      if ((!clientName || clientName.toLowerCase() === 'cliente') && rawNumber) {
+        const digitsOnly = String(rawNumber).replace(/\D/g, '');
+        const last8 = digitsOnly.slice(-8);
+        if (last8.length === 8) {
+          const { data: matchedClients } = await supabaseAdmin
+            .from('clients')
+            .select('id, name, phone')
+            .eq('admin_id', actorAdminId)
+            .limit(500);
+          const matched = (matchedClients || []).find((c: any) => {
+            const cDigits = String(c.phone || '').replace(/\D/g, '');
+            return cDigits.length >= 8 && cDigits.slice(-8) === last8;
+          });
+          if (matched) {
+            resolvedClientId = resolvedClientId || matched.id;
+            if (matched.name && String(matched.name).trim()) {
+              clientName = String(matched.name).trim();
+            }
+          }
+        }
       }
 
       const cleanDigits = String(rawNumber || '').replace(/\D/g, '');
@@ -2436,7 +2595,7 @@ setInterval(() => {
 
       // 2. AstraCalls session settings
       const astracallsUrl = (process.env.ASTRACALLS_URL || 'https://calls.rspiscinas.app.br').trim().replace(/\/$/, '');
-      const astracallsApiKey = process.env.ASTRACALLS_API_KEY || 'rs_piscinas_segredo_2026';
+      const astracallsApiKey = process.env.ASTRACALLS_API_KEY || '';
       let sessionId = '757dd05190fdb99d166f4e1651fb4963';
 
       try {
@@ -2495,6 +2654,7 @@ setInterval(() => {
         sessionId,
         astracallsUrl,
         astracallsApiKey,
+        clientId: resolvedClientId || clientId || null,
         clientName,
         status: "connecting"
       });
@@ -2505,10 +2665,12 @@ setInterval(() => {
   });
 
   app.post("/api/call/webrtc", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager', 'employee']);
+    if (!actor) return;
     try {
       const { callId, sessionId, sdp_offer } = req.body;
       const astracallsUrl = (process.env.ASTRACALLS_URL || 'https://calls.rspiscinas.app.br').trim().replace(/\/$/, '');
-      const astracallsApiKey = process.env.ASTRACALLS_API_KEY || 'rs_piscinas_segredo_2026';
+      const astracallsApiKey = process.env.ASTRACALLS_API_KEY || '';
       const sid = (sessionId && sessionId !== '8090cca3add0b8eb3e41efb9eec363e4') ? sessionId : '757dd05190fdb99d166f4e1651fb4963';
 
       const webrtcRes = await fetch(`${astracallsUrl}/api/sessions/${sid}/calls/${callId}/webrtc`, {
@@ -2528,13 +2690,15 @@ setInterval(() => {
   });
 
   app.post("/api/call/hangup", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager', 'employee']);
+    if (!actor) return;
     try {
       const { callId, sessionId, clientId, duration, clientName, callerName } = req.body;
       console.log(`[Call Ended] Call hung up: ${callId || clientId} (duration: ${duration || 0}s)`);
 
       const sid = (sessionId && sessionId !== '8090cca3add0b8eb3e41efb9eec363e4') ? sessionId : '757dd05190fdb99d166f4e1651fb4963';
       const astracallsUrl = (process.env.ASTRACALLS_URL || 'https://calls.rspiscinas.app.br').trim().replace(/\/$/, '');
-      const astracallsApiKey = process.env.ASTRACALLS_API_KEY || 'rs_piscinas_segredo_2026';
+      const astracallsApiKey = process.env.ASTRACALLS_API_KEY || '';
 
       if (callId) {
         try {
@@ -2545,16 +2709,7 @@ setInterval(() => {
         } catch (e) {}
       }
 
-      if (clientId || clientName) {
-        const logId = `call_log_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-        try {
-          await supabaseAdmin.from('settings').insert({
-            id: logId,
-            monthlyprice: Number(duration || 0),
-            updated_at: new Date().toISOString()
-          });
-        } catch (dbErr) {}
-      }
+      // O registro completo da chamada (com admin_id e recording_url) é salvo exclusivamente via POST /api/calls/log.
 
       return res.json({ success: true });
     } catch (e: any) {
@@ -2564,13 +2719,15 @@ setInterval(() => {
 
   // Query live AstraCalls call state to detect exactly when the recipient answers
   app.get(["/api/call/status", "/call/status"], async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager', 'employee']);
+    if (!actor) return;
     try {
       const callId = req.query.callId as string;
       const sid = (req.query.sessionId as string && req.query.sessionId !== '8090cca3add0b8eb3e41efb9eec363e4')
         ? (req.query.sessionId as string)
         : '757dd05190fdb99d166f4e1651fb4963';
       const astracallsUrl = (process.env.ASTRACALLS_URL || 'https://calls.rspiscinas.app.br').trim().replace(/\/$/, '');
-      const astracallsApiKey = process.env.ASTRACALLS_API_KEY || 'rs_piscinas_segredo_2026';
+      const astracallsApiKey = process.env.ASTRACALLS_API_KEY || '';
 
       if (!callId) return res.status(400).json({ error: "Missing callId" });
 
@@ -2605,11 +2762,33 @@ setInterval(() => {
     }
   });
 
-  // Endpoints para Gerenciamento do AstraCalls & Histórico de Gravações
+  // Endpoints para Gerenciamento do AstraCalls & Evolution (estritamente isolados por administrador)
   app.get("/api/astracalls/status", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager']);
+    if (!actor) return;
     try {
-      const astracallsUrl = process.env.ASTRACALLS_URL || 'https://calls.rspiscinas.app.br';
-      const astracallsApiKey = process.env.ASTRACALLS_API_KEY || 'rs_piscinas_segredo_2026';
+      const { data: userRow } = await supabaseAdmin
+        .from('users')
+        .select('whatsapp_settings')
+        .eq('id', actor.adminId)
+        .maybeSingle();
+      const ws = (userRow?.whatsapp_settings || {}) as any;
+
+      const astracallsUrl = String(ws.astracallsUrl || ws.wavoipApiUrl || '').trim().replace(/\/$/, '');
+      const astracallsApiKey = String(ws.astracallsApiKey || ws.wavoipApiKey || '').trim();
+
+      if (!astracallsUrl) {
+        return res.json({
+          success: false,
+          online: false,
+          notConfigured: true,
+          message: 'Servidor AstraCalls ainda não configurado para esta conta.',
+        });
+      }
+
+      if (!isSafeExternalHttpUrl(astracallsUrl)) {
+        return res.status(400).json({ success: false, online: false, error: 'URL do servidor AstraCalls inválida ou bloqueada.' });
+      }
 
       const response = await fetch(`${astracallsUrl}/api/sessions`, {
         headers: { 'X-Api-Key': astracallsApiKey }
@@ -2619,27 +2798,11 @@ setInterval(() => {
         const data = await response.json();
         const activeSess = data?.sessions?.find((s: any) => s.state === 'open' || s.paired) || data?.sessions?.[0] || null;
 
-        if (activeSess?.id) {
-          // Sincroniza em background no Supabase caso o admin esteja com sessão antiga salva
-          (async () => {
-            try {
-              const { data: admins } = await supabaseAdmin
-                .from('users')
-                .select('id, whatsapp_settings')
-                .eq('role', 'admin')
-                .not('whatsapp_settings', 'is', null);
-
-              if (admins) {
-                for (const a of admins) {
-                  if (a.whatsapp_settings?.astracallsSessionId && a.whatsapp_settings.astracallsSessionId !== activeSess.id) {
-                    await supabaseAdmin.from('users').update({
-                      whatsapp_settings: { ...a.whatsapp_settings, astracallsSessionId: activeSess.id }
-                    }).eq('id', a.id);
-                  }
-                }
-              }
-            } catch (err) {}
-          })();
+        if (activeSess?.id && ws.astracallsSessionId && ws.astracallsSessionId !== activeSess.id) {
+          // Atualiza SOMENTE o administrador autenticado
+          await supabaseAdmin.from('users').update({
+            whatsapp_settings: { ...ws, astracallsSessionId: activeSess.id }
+          }).eq('id', actor.adminId);
         }
 
         return res.json({
@@ -2666,11 +2829,29 @@ setInterval(() => {
     }
   });
 
-  // Sincroniza a sessão ativa do AstraCalls diretamente nas configurações do sistema
+  // Sincroniza a sessão ativa do AstraCalls exclusivamente na conta do administrador autenticado
   app.post("/api/astracalls/sync-session", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager']);
+    if (!actor) return;
     try {
-      const astracallsUrl = process.env.ASTRACALLS_URL || 'https://calls.rspiscinas.app.br';
-      const astracallsApiKey = process.env.ASTRACALLS_API_KEY || 'rs_piscinas_segredo_2026';
+      const { data: userRow } = await supabaseAdmin
+        .from('users')
+        .select('whatsapp_settings')
+        .eq('id', actor.adminId)
+        .maybeSingle();
+      const ws = (userRow?.whatsapp_settings || {}) as any;
+
+      const bodyUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+      const bodyApiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+      const astracallsUrl = (bodyUrl || String(ws.astracallsUrl || ws.wavoipApiUrl || '')).trim().replace(/\/$/, '');
+      const astracallsApiKey = (bodyApiKey || String(ws.astracallsApiKey || ws.wavoipApiKey || '')).trim();
+
+      if (!astracallsUrl) {
+        return res.status(400).json({ success: false, error: 'Informe a URL do seu servidor AstraCalls antes de sincronizar.' });
+      }
+      if (!isSafeExternalHttpUrl(astracallsUrl)) {
+        return res.status(400).json({ success: false, error: 'URL do servidor AstraCalls inválida ou bloqueada.' });
+      }
 
       const response = await fetch(`${astracallsUrl}/api/sessions`, {
         headers: { 'X-Api-Key': astracallsApiKey }
@@ -2687,21 +2868,15 @@ setInterval(() => {
         return res.status(404).json({ success: false, error: "Nenhuma sessão ativa encontrada no AstraCalls" });
       }
 
-      // Atualiza todos os admins no Supabase
-      const { data: admins } = await supabaseAdmin
-        .from('users')
-        .select('id, whatsapp_settings')
-        .eq('role', 'admin')
-        .not('whatsapp_settings', 'is', null);
-
-      if (admins) {
-        for (const a of admins) {
-          const ws = a.whatsapp_settings || {};
-          await supabaseAdmin.from('users').update({
-            whatsapp_settings: { ...ws, astracallsSessionId: activeSess.id }
-          }).eq('id', a.id);
+      // Atualiza exclusivamente este administrador no Supabase
+      await supabaseAdmin.from('users').update({
+        whatsapp_settings: {
+          ...ws,
+          astracallsUrl,
+          astracallsApiKey,
+          astracallsSessionId: activeSess.id,
         }
-      }
+      }).eq('id', actor.adminId);
 
       return res.json({
         success: true,
@@ -2714,21 +2889,36 @@ setInterval(() => {
     }
   });
 
-  // Dispara reconexão e geração de QR code do AstraCalls
+  // Dispara reconexão e geração de QR code do AstraCalls (estritamente para o servidor deste admin)
   app.post("/api/astracalls/pair", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager']);
+    if (!actor) return;
     try {
-      const { sessionId, url, apiKey } = req.body || {};
-      const astracallsUrl = (url || process.env.ASTRACALLS_URL || 'https://calls.rspiscinas.app.br').trim().replace(/\/$/, '');
-      const astracallsApiKey = apiKey || process.env.ASTRACALLS_API_KEY || 'rs_piscinas_segredo_2026';
+      const { data: userRow } = await supabaseAdmin
+        .from('users')
+        .select('whatsapp_settings')
+        .eq('id', actor.adminId)
+        .maybeSingle();
+      const ws = (userRow?.whatsapp_settings || {}) as any;
 
-      let targetSessionId = sessionId;
+      const { sessionId, url, apiKey } = req.body || {};
+      const astracallsUrl = String(url || ws.astracallsUrl || ws.wavoipApiUrl || '').trim().replace(/\/$/, '');
+      if (!astracallsUrl) {
+        return res.status(400).json({ success: false, error: 'Configure a URL do seu servidor AstraCalls antes de parear.' });
+      }
+      if (!isSafeExternalHttpUrl(astracallsUrl)) {
+        return res.status(400).json({ success: false, error: "URL do servidor AstraCalls inválida ou bloqueada." });
+      }
+      const astracallsApiKey = String(apiKey || ws.astracallsApiKey || ws.wavoipApiKey || '').trim();
+
+      let targetSessionId = String(sessionId || ws.astracallsSessionId || '').trim();
       if (!targetSessionId) {
         const sRes = await fetch(`${astracallsUrl}/api/sessions`, {
           headers: { 'X-Api-Key': astracallsApiKey }
         });
         if (sRes.ok) {
           const sData = await sRes.json();
-          targetSessionId = sData?.sessions?.[0]?.id;
+          targetSessionId = sData?.sessions?.[0]?.id || '';
         }
       }
 
@@ -2754,14 +2944,30 @@ setInterval(() => {
     }
   });
 
-  // Status de Conexão da Evolution API
+  // Status de Conexão da Evolution API (estritamente a instância deste administrador)
   app.get("/api/evolution/status", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager']);
+    if (!actor) return;
     try {
-      const { data: userRow } = await supabaseAdmin.from('users').select('whatsapp_settings').eq('role', 'admin').not('whatsapp_settings', 'is', null).limit(1).maybeSingle();
-      const ws = userRow?.whatsapp_settings || {};
-      const evoUrl = (req.query.url as string || ws.evolutionApiUrl || 'https://pool-evolution-api-018.cloud.pageup.dev.br').trim().replace(/\/$/, '');
-      const evoKey = (req.query.key as string || ws.evolutionApiKey || 'ef42eadca2ba52dd70ba5a721c32affd').trim();
-      const evoInst = (req.query.instance as string || ws.evolutionInstanceName || 'gestorpro').trim();
+      const { data: userRow } = await supabaseAdmin.from('users').select('whatsapp_settings').eq('id', actor.adminId).maybeSingle();
+      const ws = (userRow?.whatsapp_settings || {}) as any;
+      const evoUrl = String(req.query.url || ws.evolutionApiUrl || '').trim().replace(/\/$/, '');
+      const evoKey = String(req.query.key || ws.evolutionApiKey || '').trim();
+      const evoInstRaw = String(req.query.instance || ws.evolutionInstanceName || '').trim();
+
+      if (!evoUrl || !evoInstRaw) {
+        return res.json({
+          success: false,
+          online: false,
+          notConfigured: true,
+          state: 'not_configured',
+        });
+      }
+
+      if (!isSafeExternalHttpUrl(evoUrl)) {
+        return res.status(400).json({ success: false, online: false, error: 'URL Evolution API inválida ou não permitida.' });
+      }
+      const evoInst = encodeURIComponent(evoInstRaw);
 
       const response = await fetch(`${evoUrl}/instance/connectionState/${evoInst}`, {
         headers: { 'apikey': evoKey }
@@ -2774,7 +2980,7 @@ setInterval(() => {
           success: true,
           online: state === 'open',
           state,
-          instance: evoInst
+          instance: evoInstRaw
         });
       } else {
         return res.json({
@@ -2793,9 +2999,29 @@ setInterval(() => {
   });
 
   app.post("/api/astracalls/test-message", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager']);
+    if (!actor) return;
     try {
       const { phone, message } = req.body;
       if (!phone) return res.status(400).json({ error: "Telefone obrigatório" });
+
+      const { data: userRow } = await supabaseAdmin
+        .from('users')
+        .select('whatsapp_settings')
+        .eq('id', actor.adminId)
+        .maybeSingle();
+      const ws = (userRow?.whatsapp_settings || {}) as any;
+
+      const astracallsUrl = String(req.body?.url || ws.astracallsUrl || ws.wavoipApiUrl || '').trim().replace(/\/$/, '');
+      const astracallsApiKey = String(req.body?.apiKey || ws.astracallsApiKey || ws.wavoipApiKey || '').trim();
+      let sessionId = String(req.body?.sessionId || ws.astracallsSessionId || '').trim();
+
+      if (!astracallsUrl) {
+        return res.status(400).json({ error: 'Configure a URL do seu servidor AstraCalls antes de enviar testes.' });
+      }
+      if (!isSafeExternalHttpUrl(astracallsUrl)) {
+        return res.status(400).json({ error: 'URL do servidor AstraCalls inválida ou bloqueada.' });
+      }
 
       const cleanDigits = String(phone).replace(/\D/g, '');
       let baseNum = cleanDigits;
@@ -2813,22 +3039,25 @@ setInterval(() => {
         }
       }
 
-      const astracallsUrl = 'https://calls.rspiscinas.app.br';
-      const astracallsApiKey = 'rs_piscinas_segredo_2026';
-      let sessionId = (req.body.sessionId && req.body.sessionId !== '8090cca3add0b8eb3e41efb9eec363e4')
-        ? req.body.sessionId
-        : '757dd05190fdb99d166f4e1651fb4963';
+      if (!sessionId) {
+        try {
+          const sessRes = await fetch(`${astracallsUrl}/api/sessions`, {
+            headers: { 'X-Api-Key': astracallsApiKey }
+          });
+          if (sessRes.ok) {
+            const sData = await sessRes.json();
+            const openSess = sData?.sessions?.find((s: any) => s.state === 'open' || s.paired) || sData?.sessions?.[0];
+            if (openSess?.id) sessionId = openSess.id;
+          }
+        } catch (e) {}
+      }
 
-      try {
-        const sessRes = await fetch(`${astracallsUrl}/api/sessions`, {
-          headers: { 'X-Api-Key': astracallsApiKey }
-        });
-        if (sessRes.ok) {
-          const sData = await sessRes.json();
-          const openSess = sData?.sessions?.find((s: any) => s.state === 'open' || s.paired) || sData?.sessions?.[0];
-          if (openSess?.id) sessionId = openSess.id;
-        }
-      } catch (e) {}
+      if (!sessionId) {
+        return res.status(400).json({ error: 'Informe ou sincronize o Session ID do seu AstraCalls antes de enviar testes.' });
+      }
+
+      const companyLabel = String(ws.companyName || 'sua empresa').trim();
+      const defaultMsg = `Olá! Esta é uma mensagem de teste da integração WhatsApp (${companyLabel}).`;
 
       const resp = await fetch(`${astracallsUrl}/api/sessions/${sessionId}/messages/text`, {
         method: 'POST',
@@ -2840,8 +3069,8 @@ setInterval(() => {
           to: targetNumber,
           phone: targetNumber,
           recipient: targetNumber,
-          text: message || '🏊 Olá! Esta é uma mensagem de teste enviada pelo servidor AstraCalls oficial da RS Piscinas!',
-          message: message || '🏊 Olá! Esta é uma mensagem de teste enviada pelo servidor AstraCalls oficial da RS Piscinas!'
+          text: message || defaultMsg,
+          message: message || defaultMsg
         })
       });
 
@@ -2859,11 +3088,14 @@ setInterval(() => {
 
   // Batch Phone Number Normalization / Standardization Tool for AstraCalls & WhatsApp
   app.post("/api/admin/standardize-phones", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin']);
+    if (!actor) return;
     try {
-      // 1. Fetch all clients
+      // 1. Fetch clients scoped to authenticated admin
       const { data: clients, error: cErr } = await supabaseAdmin
         .from('clients')
-        .select('id, name, phone, local_phone');
+        .select('id, name, phone, local_phone')
+        .eq('admin_id', actor.adminId);
       
       if (cErr) throw cErr;
 
@@ -2904,10 +3136,11 @@ setInterval(() => {
         }
       }
 
-      // 2. Fetch agenda_contacts
+      // 2. Fetch agenda_contacts scoped strictly to authenticated admin
       const { data: agenda, error: aErr } = await supabaseAdmin
         .from('agenda_contacts')
-        .select('id, name, phone');
+        .select('id, name, phone')
+        .eq('admin_id', actor.adminId);
       
       if (!aErr && agenda) {
         for (const a of agenda) {
@@ -2946,25 +3179,147 @@ setInterval(() => {
     }
   });
 
-  // Call Logs Store (in-memory cache synced with settings table)
+  // Call Logs Store (in-memory cache synced with call_logs / settings table — estritamente isolado por admin_id)
   const inMemoryCallLogs: any[] = [];
+  const CALL_LOGS_LEGACY_OWNER_EMAIL = 'servincg@gmail.com';
+
+  const extractClientNameFromRecordingUrl = (recordingUrl?: string | null): string => {
+    if (!recordingUrl || typeof recordingUrl !== 'string') return '';
+    try {
+      const cleanPath = recordingUrl.split('?')[0];
+      const filePart = decodeURIComponent(cleanPath.split('/').pop() || '');
+      const markerIdx = filePart.indexOf('_ligacao_');
+      if (markerIdx > 0) {
+        const candidate = filePart.slice(0, markerIdx).replace(/_/g, ' ').trim();
+        if (candidate && candidate.toLowerCase() !== 'cliente') return candidate;
+      }
+    } catch {}
+    return '';
+  };
+
+  const parseSettingsCallLogMeta = (rowId: string): Record<string, any> | null => {
+    try {
+      if (typeof rowId === 'string' && rowId.includes('__meta_')) {
+        const b64 = rowId.split('__meta_')[1];
+        const parsed = JSON.parse(Buffer.from(b64, 'base64').toString('utf-8'));
+        if (parsed && typeof parsed === 'object') {
+          // Suporta tanto o formato legado quanto o formato compacto (a, ci, cid, cn, cl, d, st, u)
+          let recUrl = parsed.recording_url || parsed.u || '';
+          if (recUrl && !recUrl.startsWith('http://') && !recUrl.startsWith('https://') && !recUrl.startsWith('/')) {
+            const { data: pub } = supabaseAdmin.storage.from('chat-media').getPublicUrl(recUrl);
+            if (pub?.publicUrl) recUrl = pub.publicUrl;
+          }
+          return {
+            admin_id: parsed.admin_id || parsed.a || null,
+            call_id: parsed.call_id || parsed.ci || null,
+            client_id: parsed.client_id || parsed.cid || null,
+            client_name: parsed.client_name || parsed.cn || 'Cliente',
+            caller_name: parsed.caller_name || parsed.cl || 'Colaborador',
+            duration: Number(parsed.duration ?? parsed.d ?? 0),
+            status: parsed.status || parsed.st || 'completed',
+            recording_url: recUrl,
+          };
+        }
+      }
+    } catch {}
+    return null;
+  };
+
+  const resolveCallLogOwnershipMap = async (clientIds: string[]): Promise<Map<string, { adminId: string; name: string }>> => {
+    const map = new Map<string, { adminId: string; name: string }>();
+    const uniqueIds = Array.from(new Set(clientIds.filter((id) => typeof id === 'string' && id.trim().length > 0)));
+    if (uniqueIds.length === 0) return map;
+    try {
+      const { data: clientRows } = await supabaseAdmin
+        .from('clients')
+        .select('id, admin_id, name')
+        .in('id', uniqueIds);
+      if (Array.isArray(clientRows)) {
+        for (const c of clientRows) {
+          if (c?.id && c?.admin_id) {
+            map.set(String(c.id), {
+              adminId: String(c.admin_id),
+              name: typeof c.name === 'string' ? c.name.trim() : '',
+            });
+          }
+        }
+      }
+    } catch {}
+    return map;
+  };
+
+  const isCallLogOwnedByActor = (
+    item: { admin_id?: string | null; client_id?: string | null },
+    actorAdminId: string,
+    isLegacyOwner: boolean,
+    clientAdminMap: Map<string, { adminId: string; name: string }>
+  ): boolean => {
+    const explicitAdminId = typeof item.admin_id === 'string' ? item.admin_id.trim() : '';
+    if (explicitAdminId) {
+      return explicitAdminId === actorAdminId;
+    }
+    const cid = typeof item.client_id === 'string' ? item.client_id.trim() : '';
+    if (cid && clientAdminMap.has(cid)) {
+      return clientAdminMap.get(cid)?.adminId === actorAdminId;
+    }
+    // Registros legados anteriores ao isolamento multi-admin (sem admin_id e sem client_id válido)
+    // ficam visíveis somente ao proprietário original, nunca para outros administradores.
+    return isLegacyOwner;
+  };
 
   app.get("/api/calls/history", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager', 'employee']);
+    if (!actor) return;
+    const actorAdminId = (actor.adminId || actor.uid || '').trim();
+    const isLegacyOwner = (actor.email || '').trim().toLowerCase() === CALL_LOGS_LEGACY_OWNER_EMAIL;
+    if (!actorAdminId) {
+      return res.json({ success: true, logs: [] });
+    }
+
     try {
       const dedicatedLogs: any[] = [];
       try {
-        const { data: callRows, error: callErr } = await supabaseAdmin
+        const { data: ownedRows, error: ownedErr } = await supabaseAdmin
           .from('call_logs')
           .select('*')
+          .eq('admin_id', actorAdminId)
           .order('created_at', { ascending: false })
           .limit(100);
-        if (!callErr && Array.isArray(callRows)) {
-          for (const r of callRows) {
+
+        if (!ownedErr && Array.isArray(ownedRows)) {
+          for (const r of ownedRows) {
             dedicatedLogs.push({
               id: r.id,
+              admin_id: r.admin_id || actorAdminId,
               call_id: r.call_id || r.id,
               client_id: r.client_id || null,
-              client_name: r.client_name || "Cliente RS Piscinas",
+              client_name: r.client_name || "Cliente",
+              caller_name: r.caller_name || "Colaborador",
+              duration: Number(r.duration || 0),
+              status: r.status || "completed",
+              has_recording: Boolean(r.has_recording || r.recording_url),
+              recording_url: r.recording_url || "",
+              created_at: r.created_at
+            });
+          }
+        }
+
+        // Busca registros legados sem admin_id para validar propriedade via client_id (ou proprietário legado)
+        const { data: legacyRows, error: legacyErr } = await supabaseAdmin
+          .from('call_logs')
+          .select('*')
+          .is('admin_id', null)
+          .order('created_at', { ascending: false })
+          .limit(100);
+
+        if (!legacyErr && Array.isArray(legacyRows)) {
+          for (const r of legacyRows) {
+            dedicatedLogs.push({
+              id: r.id,
+              admin_id: null,
+              call_id: r.call_id || r.id,
+              client_id: r.client_id || null,
+              client_name: r.client_name || "Cliente",
               caller_name: r.caller_name || "Colaborador",
               duration: Number(r.duration || 0),
               status: r.status || "completed",
@@ -2981,37 +3336,37 @@ setInterval(() => {
         .select('id, monthlyprice, updated_at')
         .like('id', 'call_log_%')
         .order('updated_at', { ascending: false })
-        .limit(100);
+        .limit(200);
 
       const dbLogs: any[] = [];
       if (rows && rows.length > 0) {
         for (const r of rows) {
-          try {
-            if (r.id.includes('__meta_')) {
-              const b64 = r.id.split('__meta_')[1];
-              const parsed = JSON.parse(Buffer.from(b64, 'base64').toString('utf-8'));
-              dbLogs.push({
-                id: r.id,
-                call_id: parsed.call_id || r.id,
-                client_id: parsed.client_id || null,
-                client_name: parsed.client_name || "Cliente RS Piscinas",
-                caller_name: parsed.caller_name || "Colaborador",
-                duration: Number(r.monthlyprice || parsed.duration || 0),
-                status: parsed.status || "completed",
-                has_recording: !!parsed.recording_url,
-                recording_url: parsed.recording_url || "",
-                created_at: r.updated_at
-              });
-              continue;
-            }
-          } catch (parseErr) {}
+          const parsed = parseSettingsCallLogMeta(r.id);
+          if (parsed) {
+            dbLogs.push({
+              id: r.id,
+              admin_id: typeof parsed.admin_id === 'string' ? parsed.admin_id : null,
+              call_id: parsed.call_id || r.id,
+              client_id: parsed.client_id || null,
+              client_name: parsed.client_name || "Cliente",
+              caller_name: parsed.caller_name || "Colaborador",
+              duration: Number(r.monthlyprice || parsed.duration || 0),
+              status: parsed.status || "completed",
+              has_recording: !!parsed.recording_url,
+              recording_url: parsed.recording_url || "",
+              created_at: r.updated_at
+            });
+            continue;
+          }
 
           const parts = r.id.split('_');
           const ts = parts[2] ? Number(parts[2]) : new Date(r.updated_at).getTime();
           dbLogs.push({
             id: r.id,
+            admin_id: null,
             call_id: `call_${ts}`,
-            client_name: "Cliente RS Piscinas",
+            client_id: null,
+            client_name: "Cliente",
             caller_name: "Colaborador",
             duration: Number(r.monthlyprice || 0),
             status: "completed",
@@ -3022,47 +3377,131 @@ setInterval(() => {
         }
       }
 
-      // Merge dedicated call_logs + in-memory + legacy settings logs (dedup by id)
       const merged = [...dedicatedLogs, ...inMemoryCallLogs, ...dbLogs];
-      const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
+      const clientIdsToCheck = merged
+        .filter((item) => item.client_id)
+        .map((item) => String(item.client_id));
+      const clientAdminMap = await resolveCallLogOwnershipMap(clientIdsToCheck);
+
+      const scoped = merged
+        .filter((item) => isCallLogOwnedByActor(item, actorAdminId, isLegacyOwner, clientAdminMap))
+        .map((item) => {
+          const currentName = typeof item.client_name === 'string' ? item.client_name.trim() : '';
+          if (!currentName || currentName.toLowerCase() === 'cliente') {
+            const cid = item.client_id ? String(item.client_id) : '';
+            const dbName = cid && clientAdminMap.get(cid)?.adminId === actorAdminId ? clientAdminMap.get(cid)?.name : '';
+            const urlName = extractClientNameFromRecordingUrl(item.recording_url);
+            const enrichedName = dbName || urlName || 'Cliente';
+            return { ...item, client_name: enrichedName };
+          }
+          return item;
+        });
+
+      const unique = Array.from(new Map(scoped.map((item) => [item.id, item])).values());
       unique.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
       return res.json({ success: true, logs: unique });
     } catch (e: any) {
-      return res.json({ success: true, logs: inMemoryCallLogs });
+      const safeMemoryLogs = inMemoryCallLogs.filter((item) => item.admin_id === actorAdminId);
+      return res.json({ success: true, logs: safeMemoryLogs });
     }
   });
 
   app.post("/api/calls/log", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager', 'employee']);
+    if (!actor) return;
+    const actorAdminId = (actor.adminId || actor.uid || '').trim();
+    if (!actorAdminId) {
+      return res.status(403).json({ success: false, error: 'Administrador não identificado.' });
+    }
+
     try {
-      const { clientName, clientId, callerName, duration, callId, status, recording_url } = req.body;
-      
+      const { clientName, clientId, clientPhone, callerName, duration, callId, status, recording_url } = req.body;
+
+      let resolvedClientName = typeof clientName === 'string' && clientName.trim() ? clientName.trim() : '';
+      let verifiedClientId: string | null = null;
+
+      // Valida clientId quando informado: bloqueia acesso cruzado a clientes de outro admin,
+      // mas permite ligações para contatos da Agenda ou serviços avulsos (que não existem na tabela clients).
+      if (typeof clientId === 'string' && clientId.trim().length > 0) {
+        const cleanCid = clientId.trim();
+        const { data: anyClient } = await supabaseAdmin
+          .from('clients')
+          .select('id, name, admin_id')
+          .eq('id', cleanCid)
+          .maybeSingle();
+
+        if (anyClient) {
+          if (String(anyClient.admin_id || '').trim() !== actorAdminId) {
+            return res.status(403).json({ success: false, error: 'Cliente não pertence à sua conta.' });
+          }
+          verifiedClientId = anyClient.id;
+          if ((!resolvedClientName || resolvedClientName.toLowerCase() === 'cliente') && anyClient.name) {
+            resolvedClientName = String(anyClient.name).trim();
+          }
+        } else if (!resolvedClientName || resolvedClientName.toLowerCase() === 'cliente') {
+          // Pode ser um serviço avulso (oneoffjobs) do mesmo administrador
+          const { data: avulso } = await supabaseAdmin
+            .from('oneoffjobs')
+            .select('client_name')
+            .eq('id', cleanCid)
+            .eq('admin_id', actorAdminId)
+            .maybeSingle();
+          if (avulso?.client_name) {
+            resolvedClientName = String(avulso.client_name).trim();
+          }
+        }
+      }
+
+      // Fallback pelo telefone do cliente (últimos 8 dígitos) dentro dos clientes do próprio administrador
+      if ((!resolvedClientName || resolvedClientName.toLowerCase() === 'cliente') && typeof clientPhone === 'string' && clientPhone.trim()) {
+        const digits = clientPhone.replace(/\D/g, '');
+        const last8 = digits.slice(-8);
+        if (last8.length === 8) {
+          const { data: candidates } = await supabaseAdmin
+            .from('clients')
+            .select('id, name, phone')
+            .eq('admin_id', actorAdminId)
+            .limit(500);
+          const matched = (candidates || []).find((c: any) => {
+            const cDigits = String(c.phone || '').replace(/\D/g, '');
+            return cDigits.length >= 8 && cDigits.slice(-8) === last8;
+          });
+          if (matched) {
+            verifiedClientId = verifiedClientId || matched.id;
+            if (matched.name) resolvedClientName = String(matched.name).trim();
+          }
+        }
+      }
+
+      const cleanRecordingUrl = typeof recording_url === 'string' ? recording_url.trim() : '';
+      if (!resolvedClientName || resolvedClientName.toLowerCase() === 'cliente') {
+        const extracted = extractClientNameFromRecordingUrl(cleanRecordingUrl);
+        if (extracted) resolvedClientName = extracted;
+      }
+
+      const finalClientName = resolvedClientName || 'Cliente';
+
       const metaObj = {
+        admin_id: actorAdminId,
         call_id: callId || `call_${Date.now()}`,
-        client_id: clientId || null,
-        client_name: clientName || 'Cliente',
-        caller_name: callerName || 'Colaborador',
+        client_id: verifiedClientId,
+        client_name: finalClientName,
+        caller_name: typeof callerName === 'string' && callerName.trim() ? callerName.trim() : (actor.name || 'Colaborador'),
         duration: Number(duration || 0),
-        status: status || 'completed',
-        recording_url: recording_url || ''
+        status: typeof status === 'string' && status.trim() ? status.trim() : 'completed',
+        recording_url: cleanRecordingUrl
       };
 
-      const b64 = Buffer.from(JSON.stringify(metaObj)).toString('base64');
-      const logId = `call_log_${Date.now()}__meta_${b64}`;
+      const shortLogId = `call_log_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const createdAt = new Date().toISOString();
 
-      const newEntry = {
-        id: logId,
-        ...metaObj,
-        has_recording: !!recording_url,
-        created_at: new Date().toISOString()
-      };
-
-      inMemoryCallLogs.unshift(newEntry);
-
+      let savedId = shortLogId;
       let savedDedicated = false;
       try {
         const { error: callInsErr } = await supabaseAdmin.from('call_logs').insert({
-          id: logId,
+          id: shortLogId,
+          admin_id: actorAdminId,
           call_id: metaObj.call_id,
           client_id: metaObj.client_id,
           client_name: metaObj.client_name,
@@ -3071,20 +3510,56 @@ setInterval(() => {
           status: metaObj.status,
           has_recording: Boolean(metaObj.recording_url),
           recording_url: metaObj.recording_url || null,
-          created_at: newEntry.created_at
+          created_at: createdAt
         });
-        if (!callInsErr) savedDedicated = true;
-      } catch (e) {}
+        if (!callInsErr) {
+          savedDedicated = true;
+        } else {
+          console.warn('[/api/calls/log] Erro ao inserir em call_logs, usando fallback settings:', callInsErr.message);
+        }
+      } catch (e: any) {
+        console.warn('[/api/calls/log] Exceção ao inserir em call_logs:', e?.message || e);
+      }
 
       if (!savedDedicated) {
+        // Fallback compacto para tabela settings caso a tabela call_logs ainda não exista
+        const compactRecordingRef = cleanRecordingUrl.includes('/chat-media/')
+          ? cleanRecordingUrl.split('/chat-media/')[1]
+          : cleanRecordingUrl;
+        const compactMeta = {
+          a: actorAdminId,
+          ci: metaObj.call_id,
+          cid: verifiedClientId,
+          cn: metaObj.client_name,
+          cl: metaObj.caller_name,
+          d: metaObj.duration,
+          st: metaObj.status,
+          u: compactRecordingRef,
+        };
+        const b64 = Buffer.from(JSON.stringify(compactMeta)).toString('base64');
+        savedId = `call_log_${Date.now()}__meta_${b64}`;
         try {
-          await supabaseAdmin.from('settings').insert({
-            id: logId,
+          const { error: setErr } = await supabaseAdmin.from('settings').insert({
+            id: savedId,
             monthlyprice: Number(duration || 0),
-            updated_at: newEntry.created_at
+            updated_at: createdAt
           });
-        } catch (e) {}
+          if (setErr) {
+            console.warn('[/api/calls/log] Fallback settings falhou:', setErr.message);
+          }
+        } catch (e: any) {
+          console.warn('[/api/calls/log] Exceção no fallback settings:', e?.message || e);
+        }
       }
+
+      const newEntry = {
+        id: savedId,
+        ...metaObj,
+        has_recording: Boolean(metaObj.recording_url),
+        created_at: createdAt
+      };
+
+      inMemoryCallLogs.unshift(newEntry);
 
       return res.json({ success: true, log: newEntry });
     } catch (e: any) {
@@ -3093,9 +3568,66 @@ setInterval(() => {
   });
 
   app.delete(["/api/calls/log/:id", "/calls/log/:id"], async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager']);
+    if (!actor) return;
+    const actorAdminId = (actor.adminId || actor.uid || '').trim();
+    const isLegacyOwner = (actor.email || '').trim().toLowerCase() === CALL_LOGS_LEGACY_OWNER_EMAIL;
+    if (!actorAdminId) {
+      return res.status(403).json({ success: false, error: 'Administrador não identificado.' });
+    }
+
     try {
       const { id } = req.params;
-      const idx = inMemoryCallLogs.findIndex(l => l.id === id);
+      if (!id || typeof id !== 'string') {
+        return res.status(400).json({ success: false, error: 'ID inválido.' });
+      }
+
+      // Verifica propriedade do registro antes de permitir exclusão
+      let targetMeta: { admin_id?: string | null; client_id?: string | null } | null = null;
+
+      const memItem = inMemoryCallLogs.find((l) => l.id === id);
+      if (memItem) {
+        targetMeta = { admin_id: memItem.admin_id || null, client_id: memItem.client_id || null };
+      }
+
+      if (!targetMeta) {
+        try {
+          const { data: dbRow } = await supabaseAdmin
+            .from('call_logs')
+            .select('id, admin_id, client_id')
+            .eq('id', id)
+            .maybeSingle();
+          if (dbRow) {
+            targetMeta = { admin_id: dbRow.admin_id || null, client_id: dbRow.client_id || null };
+          }
+        } catch {}
+      }
+
+      if (!targetMeta) {
+        const parsed = parseSettingsCallLogMeta(id);
+        if (parsed) {
+          targetMeta = {
+            admin_id: typeof parsed.admin_id === 'string' ? parsed.admin_id : null,
+            client_id: typeof parsed.client_id === 'string' ? parsed.client_id : null,
+          };
+        } else if (id.startsWith('call_log_')) {
+          targetMeta = { admin_id: null, client_id: null };
+        }
+      }
+
+      if (!targetMeta) {
+        return res.status(404).json({ success: false, error: 'Gravação não encontrada.' });
+      }
+
+      const clientAdminMap = targetMeta.client_id
+        ? await resolveCallLogOwnershipMap([String(targetMeta.client_id)])
+        : new Map<string, { adminId: string; name: string }>();
+
+      if (!isCallLogOwnedByActor(targetMeta, actorAdminId, isLegacyOwner, clientAdminMap)) {
+        return res.status(403).json({ success: false, error: 'Você não tem permissão para excluir esta gravação.' });
+      }
+
+      const idx = inMemoryCallLogs.findIndex((l) => l.id === id);
       if (idx !== -1) inMemoryCallLogs.splice(idx, 1);
       try {
         await supabaseAdmin.from('call_logs').delete().eq('id', id);
@@ -3110,8 +3642,13 @@ setInterval(() => {
   });
 
   app.post("/api/chat/sync-status", async (req, res) => {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
     try {
       let { messageIds, waSettings, clientId, sessionId } = req.body;
+      if (actor.role === 'client') {
+        clientId = actor.clientId;
+      }
 
       // Sincroniza mensagens do cliente via AstraCalls se houver conversa ativa em andamento (< 30 min)
       let syncRes: any = null;
@@ -3583,7 +4120,7 @@ setInterval(() => {
     }
     try {
       const astracallsUrl = (process.env.ASTRACALLS_URL || 'https://calls.rspiscinas.app.br').trim().replace(/\/$/, '');
-      const astracallsApiKey = process.env.ASTRACALLS_API_KEY || 'rs_piscinas_segredo_2026';
+      const astracallsApiKey = process.env.ASTRACALLS_API_KEY || '';
       let sessionId = '757dd05190fdb99d166f4e1651fb4963';
 
       try {
@@ -4464,9 +5001,9 @@ app.all("/api/sync-payment", async (req, res) => {
     const payment_id = req.body?.payment_id || req.query?.payment_id || req.query?.id;
     if (!payment_id) return res.status(400).json({ error: "Missing payment_id" });
     
-    let mpToken = process.env.MP_ACCESS_TOKEN;
-    if (!mpToken || mpToken.length < 40) {
-      mpToken = "APP_USR-5520671839390863-031622-4f2fede32936291cc0567aebae0a319e-1434591190";
+    const mpToken = (process.env.MP_ACCESS_TOKEN || '').trim();
+    if (!mpToken) {
+      return res.status(500).json({ error: "Mercado Pago access token not configured." });
     }
     
     try {
@@ -4495,10 +5032,7 @@ app.all("/api/sync-payment", async (req, res) => {
     console.log("Extracted Webhook Data - type:", type, "dataId:", dataId);
 
     if ((type === "payment" || type === "payment.created" || type === "payment.updated") && dataId) {
-      let mpToken = process.env.MP_ACCESS_TOKEN;
-      if (!mpToken || mpToken.length < 40) {
-        mpToken = "APP_USR-5520671839390863-031622-4f2fede32936291cc0567aebae0a319e-1434591190";
-      }
+      const mpToken = (process.env.MP_ACCESS_TOKEN || '').trim();
 
       if (!mpToken || !supabaseUrl) {
         console.error("Missing MP token or Supabase is not initialized.");
@@ -4525,7 +5059,9 @@ app.all("/api/sync-payment", async (req, res) => {
     res.status(200).send("OK");
   });
 
-  app.get('/api/test-env', (req, res) => {
+  app.get('/api/test-env', async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin']);
+    if (!actor) return;
     res.json({
         hasServiceKey: !!process.env.SUPABASE_SERVICE_ROLE_KEY,
         hasAnonKey: !!process.env.VITE_SUPABASE_ANON_KEY
@@ -4905,8 +5441,11 @@ await getMessaging().send({
 
   // Endpoint to register/update device in the multi-device registry (100% isolado por usuário)
   app.post("/api/notifications/register-device", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager', 'employee']);
+    if (!actor) return;
     try {
-      const { userId, token, platform, deviceId, deviceName } = req.body || {};
+      const { token, platform, deviceId, deviceName } = req.body || {};
+      const userId = actor.uid;
       if (!userId || !token) {
         return res.status(400).json({ error: "Missing userId or token" });
       }
@@ -5082,16 +5621,18 @@ await getMessaging().send({
 
   // Endpoint to immediately trigger attendance completion push notification (mantido como redundância segura)
   app.post("/api/notifications/notify-visit-completion", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager', 'employee']);
+    if (!actor) return;
     try {
-      const { visitId, adminId, employeeId, clientId, clientName, techName, type } = req.body || {};
+      const { visitId, employeeId, clientId, clientName, techName, type } = req.body || {};
       const isJob = type === 'job';
       const visitRecord = {
         id: visitId || clientId || `${isJob ? 'job' : 'visit'}_${Date.now()}`,
-        admin_id: adminId,
-        employee_id: employeeId,
+        admin_id: actor.adminId,
+        employee_id: actor.role === 'employee' ? actor.uid : (employeeId || actor.uid),
         client_id: clientId,
         client_name: clientName,
-        techName: techName || null, // <-- ADICIONADO PARA PRESERVAR O NOME DO TÉCNICO
+        techName: techName || actor.name || null,
         status: isJob ? 'concluido' : 'finalizada'
       };
 
@@ -5125,45 +5666,30 @@ await getMessaging().send({
     }
   });
 
-  // Endpoint to send a test push notification to verify Capacitor setup
-  app.all("/api/notifications/test-push", async (req, res) => {
+  // Endpoint to send a test push notification to verify Capacitor setup (POST-only & admin/manager authenticated)
+  app.post("/api/notifications/test-push", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager']);
+    if (!actor) return;
     try {
-      const { adminId, userId } = req.body || req.query || {};
-      let targetId = adminId || userId;
+      const targetId = actor.uid;
+      const { data: user } = await supabaseAdmin
+        .from('users')
+        .select('id, fcm_token, name')
+        .eq('id', targetId)
+        .maybeSingle();
 
-      let user = null;
-      if (targetId) {
-        const { data: u } = await supabaseAdmin.from('users').select('id, fcm_token, name').eq('id', targetId).maybeSingle();
-        user = u;
-        if (!user) {
-          return res.status(404).json({ success: false, error: `Usuário ${targetId} não foi encontrado.` });
-        }
-        if (!user.fcm_token) {
-          return res.status(400).json({
-            success: false,
-            targetUserId: targetId,
-            error: `O administrador "${user.name || targetId}" ainda não possui dispositivo/token FCM registrado no aplicativo.`
-          });
-        }
-      } else {
-        const { data: fallbackUsers } = await supabaseAdmin
-          .from('users')
-          .select('id, fcm_token, name')
-          .eq('role', 'admin')
-          .not('fcm_token', 'is', null)
-          .limit(1);
-        if (fallbackUsers && fallbackUsers.length > 0) {
-          user = fallbackUsers[0];
-          targetId = user.id;
-        } else {
-          return res.status(400).json({ success: false, error: 'Nenhum administrador com token FCM encontrado no sistema.' });
-        }
+      if (!user) {
+        return res.status(404).json({ success: false, error: 'Usuário não encontrado.' });
+      }
+      if (!user.fcm_token) {
+        return res.status(400).json({
+          success: false,
+          error: `O administrador "${user.name || 'atual'}" ainda não possui dispositivo/token FCM registrado no aplicativo.`
+        });
       }
 
-      const hasToken = !!user?.fcm_token;
-
       const sent = await sendPushToAdmin(
-        targetId || '',
+        targetId,
         '🏊 Teste de Notificação Push',
         'Seu dispositivo está conectado e configurado para receber alertas em tempo real das rotas e cobranças!',
         {
@@ -5176,26 +5702,30 @@ await getMessaging().send({
       return res.json({
         success: sent,
         sent,
-        targetUserId: targetId,
-        hasToken,
-        fcmInitialized,
-        tokenPreview: user?.fcm_token ? `${user.fcm_token.substring(0, 10)}...` : null
+        hasToken: true,
+        fcmInitialized
       });
     } catch (err: any) {
       return res.status(500).json({ error: err.message });
     }
   });
 
-  // Endpoint to check FCM server status
-  app.get("/api/notifications/status", (req, res) => {
+  // Endpoint to check FCM server status (admin-only)
+  app.get("/api/notifications/status", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin']);
+    if (!actor) return;
     res.json({
       fcmInitialized,
       hasServiceAccount: fs.existsSync('./service-account.json') || !!process.env.FIREBASE_SERVICE_ACCOUNT
     });
   });
 
-  // Endpoint manual caso o admin deseje forçar a limpeza ou chamar via cron webhook
+  // Endpoint manual caso o admin deseje forçar a limpeza ou chamar via cron autenticado
   app.post("/api/chat/purge-midnight", async (req, res) => {
+    if (!hasValidCronSecret(req)) {
+      const actor = await requireAuth(req, res, ['admin', 'manager']);
+      if (!actor) return;
+    }
     try {
       await purgeOldChatMessages();
       return res.json({ success: true, message: "Mensagens anteriores à meia-noite de hoje foram deletadas." });
@@ -5204,11 +5734,19 @@ await getMessaging().send({
     }
   });
 
-  // Endpoint to manually trigger or test daily 7:00 AM billing reminders (supports both cron and manual calls)
+  // Endpoint to manually trigger or test daily 7:00 AM billing reminders (authenticated admin or cron secret)
   app.all(["/api/notifications/trigger-due-reminders", "/api/cron/billing-reminders"], async (req, res) => {
+    let filterAdminId: string | null = null;
+    if (hasValidCronSecret(req)) {
+      const rawId = req.query?.adminId || req.body?.adminId || req.query?.userId || req.body?.userId || null;
+      filterAdminId = typeof rawId === 'string' && rawId.trim() ? rawId.trim() : null;
+    } else {
+      const actor = await requireAuth(req, res, ['admin', 'manager']);
+      if (!actor) return;
+      filterAdminId = actor.adminId;
+    }
     try {
-      const filterAdminId = req.query?.adminId || req.body?.adminId || req.query?.userId || req.body?.userId || null;
-      const summary = await sendDailyBillingReminders(typeof filterAdminId === 'string' ? filterAdminId : null);
+      const summary = await sendDailyBillingReminders(filterAdminId);
       return res.json({
         success: true,
         timestamp: new Date().toISOString(),
@@ -5313,6 +5851,22 @@ await getMessaging().send({
         return res.status(400).json({ error: "Missing or invalid userId or coordinates" });
       }
 
+      // Verifica se o userId corresponde a um colaborador/admin real no banco (e valida JWT se enviado)
+      if (req.headers.authorization) {
+        const actor = await authenticateRequest(req, supabaseAdmin);
+        if (!actor || (actor.uid !== String(userId) && actor.role !== 'admin')) {
+          return res.status(403).json({ error: "Não autorizado a enviar telemetria para este usuário." });
+        }
+      }
+      const { data: staffRow } = await supabaseAdmin
+        .from('users')
+        .select('id, role, admin_id, active')
+        .eq('id', String(userId))
+        .maybeSingle();
+      if (!staffRow || staffRow.active === false || !['admin', 'manager', 'employee'].includes(staffRow.role)) {
+        return res.status(403).json({ error: "Usuário não autorizado para telemetria de frota." });
+      }
+
       const normalizedStatus =
         status === 'em_atendimento'
           ? 'em_atendimento'
@@ -5399,9 +5953,83 @@ await getMessaging().send({
     }
   });
 
-  app.get("/api/fleet/telemetry", async (req, res) => {
+  // Retorna o rastro GPS do dia do próprio colaborador (ou de um técnico da empresa para admin/gerente)
+  // Usado para detectar chegada automática na casa do cliente mesmo quando o app estava fechado em 2º plano
+  app.get("/api/fleet/my-trail", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager', 'employee']);
+    if (!actor) return;
     try {
-      const adminId = String(req.query?.adminId || '').trim();
+      const requestedEmpId =
+        typeof req.query.employeeId === 'string' ? req.query.employeeId.trim() : '';
+      let targetUserId = actor.uid;
+
+      if (requestedEmpId && requestedEmpId !== actor.uid) {
+        if (actor.role === 'admin' || actor.role === 'manager') {
+          const { data: empRow } = await supabaseAdmin
+            .from('users')
+            .select('id, admin_id')
+            .eq('id', requestedEmpId)
+            .maybeSingle();
+          if (empRow && (empRow.id === actor.adminId || empRow.admin_id === actor.adminId)) {
+            targetUserId = empRow.id;
+          }
+        }
+      }
+
+      const todayYmd = getFleetLocalYmd();
+      let points = (serverFleetTrails.get(targetUserId) || []).filter(
+        (pt) => getFleetLocalYmd(pt.at) === todayYmd
+      );
+
+      if (points.length === 0) {
+        const { data: userRow } = await supabaseAdmin
+          .from('users')
+          .select('last_location')
+          .eq('id', targetUserId)
+          .maybeSingle();
+
+        let locObj: any = null;
+        if (typeof userRow?.last_location === 'object' && userRow?.last_location !== null) {
+          locObj = userRow.last_location;
+        } else if (typeof userRow?.last_location === 'string') {
+          try {
+            locObj = JSON.parse(userRow.last_location);
+          } catch {}
+        }
+
+        if (
+          locObj?.trailDate === todayYmd &&
+          Array.isArray(locObj?.dailyTrail) &&
+          locObj.dailyTrail.length > 0
+        ) {
+          points = locObj.dailyTrail
+            .filter(
+              (pt: any) =>
+                Number.isFinite(Number(pt?.lat)) &&
+                Number.isFinite(Number(pt?.lng)) &&
+                typeof pt?.at === 'string'
+            )
+            .map((pt: any) => ({
+              lat: Number(pt.lat),
+              lng: Number(pt.lng),
+              at: pt.at,
+              speedKmH: Number(pt.speedKmH || 0),
+            }));
+          serverFleetTrails.set(targetUserId, points);
+        }
+      }
+
+      return res.json({ success: true, date: todayYmd, points });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.get("/api/fleet/telemetry", async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin', 'manager']);
+    if (!actor) return;
+    try {
+      const adminId = actor.adminId;
       const telemetryMap: Record<string, any> = {};
       const trailsMap: Record<string, Array<{ lat: number; lng: number; at: string; speedKmH?: number }>> = {};
 
@@ -5514,6 +6142,187 @@ await getMessaging().send({
       return res.json({ success: true, telemetry: telemetryMap, trails: trailsMap });
     } catch (err: any) {
       return res.status(500).json({ error: err.message });
+    }
+  });
+
+  // ==========================================
+  // SUPERADMIN: CRIAÇÃO SEGURA DE NOVO ADMINISTRADOR
+  // ==========================================
+  const SUPERADMIN_OWNER_EMAIL = 'servincg@gmail.com';
+  const SUPERADMIN_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+  app.post('/api/superadmin/create-admin', async (req, res) => {
+    const actor = await requireAuth(req, res, ['admin']);
+    if (!actor) return;
+
+    const actorEmail = (actor.email || '').trim().toLowerCase();
+    if (actorEmail !== SUPERADMIN_OWNER_EMAIL) {
+      return res.status(403).json({
+        success: false,
+        error: 'Acesso negado. Apenas o proprietário do sistema pode cadastrar novos administradores.',
+      });
+    }
+
+    try {
+      const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+      const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+      const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+      const rawCompanyName = typeof req.body?.companyName === 'string' ? req.body.companyName.trim() : '';
+      const rawPlan = typeof req.body?.subscriptionPlan === 'string' ? req.body.subscriptionPlan.trim() : 'active_30d';
+
+      if (rawName.length < 2 || rawName.length > 120) {
+        return res.status(400).json({
+          success: false,
+          error: 'Informe um nome completo válido (entre 2 e 120 caracteres).',
+        });
+      }
+
+      if (!rawEmail || rawEmail.length > 160 || !SUPERADMIN_EMAIL_REGEX.test(rawEmail)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Informe um endereço de e-mail válido.',
+        });
+      }
+
+      if (rawPassword.length < 6 || rawPassword.length > 128) {
+        return res.status(400).json({
+          success: false,
+          error: 'A senha inicial deve ter entre 6 e 128 caracteres.',
+        });
+      }
+
+      const normalizedPhone = rawPhone.slice(0, 25);
+      const normalizedCompanyName = rawCompanyName.slice(0, 120);
+
+      const allowedPlans = new Set(['trial_7d', 'active_30d', 'active_365d']);
+      const selectedPlan = allowedPlans.has(rawPlan) ? rawPlan : 'active_30d';
+
+      const now = new Date();
+      const expiresAt = new Date(now.getTime());
+      let subscriptionStatus: 'trial' | 'active' = 'active';
+
+      if (selectedPlan === 'trial_7d') {
+        subscriptionStatus = 'trial';
+        expiresAt.setDate(expiresAt.getDate() + 7);
+      } else if (selectedPlan === 'active_365d') {
+        subscriptionStatus = 'active';
+        expiresAt.setDate(expiresAt.getDate() + 365);
+      } else {
+        subscriptionStatus = 'active';
+        expiresAt.setDate(expiresAt.getDate() + 30);
+      }
+
+      // Verifica duplicidade na tabela de usuários
+      const { data: existingProfile, error: existingErr } = await supabaseAdmin
+        .from('users')
+        .select('id')
+        .ilike('email', rawEmail)
+        .maybeSingle();
+
+      if (existingErr) {
+        console.error('[SuperAdmin] Erro ao verificar e-mail existente:', existingErr.message);
+        return res.status(500).json({
+          success: false,
+          error: 'Erro ao validar disponibilidade do e-mail.',
+        });
+      }
+
+      if (existingProfile) {
+        return res.status(409).json({
+          success: false,
+          error: 'Já existe uma conta cadastrada com este e-mail.',
+        });
+      }
+
+      // Provisiona conta no Supabase Auth (senha armazenada apenas com hash no Auth)
+      const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
+        email: rawEmail,
+        password: rawPassword,
+        email_confirm: true,
+        user_metadata: {
+          name: rawName,
+          role: 'admin',
+          phone: normalizedPhone,
+        },
+      });
+
+      if (authError || !authData?.user) {
+        const msg = authError?.message || '';
+        if (/already\s+been\s+registered|already\s+exists|duplicate/i.test(msg)) {
+          return res.status(409).json({
+            success: false,
+            error: 'Este e-mail já está registrado no sistema de autenticação.',
+          });
+        }
+        console.error('[SuperAdmin] Falha ao criar usuário no Auth:', msg);
+        return res.status(400).json({
+          success: false,
+          error: 'Não foi possível criar a conta de acesso. Verifique os dados informados.',
+        });
+      }
+
+      const newAdminId = authData.user.id;
+      const nowIso = now.toISOString();
+      const expiresAtIso = expiresAt.toISOString();
+
+      const profilePayload: Record<string, any> = {
+        id: newAdminId,
+        name: rawName,
+        email: rawEmail,
+        phone: normalizedPhone,
+        role: 'admin',
+        admin_id: newAdminId,
+        active: true,
+        subscription_status: subscriptionStatus,
+        subscription_expires_at: expiresAtIso,
+        created_at: nowIso,
+      };
+
+      if (normalizedCompanyName) {
+        profilePayload.whatsapp_settings = {
+          companyName: normalizedCompanyName,
+        };
+      }
+
+      const { error: profileInsertError } = await supabaseAdmin
+        .from('users')
+        .upsert(profilePayload);
+
+      if (profileInsertError) {
+        console.error('[SuperAdmin] Erro ao salvar perfil do novo admin, revertendo Auth:', profileInsertError.message);
+        try {
+          await supabaseAdmin.auth.admin.deleteUser(newAdminId);
+        } catch (rollbackErr: any) {
+          console.error('[SuperAdmin] Falha no rollback do Auth:', rollbackErr?.message || rollbackErr);
+        }
+        return res.status(500).json({
+          success: false,
+          error: 'Falha ao salvar o perfil do administrador. Nenhuma conta parcial foi mantida.',
+        });
+      }
+
+      console.log(`[SuperAdmin] Novo administrador criado por ${actorEmail}: ${newAdminId} (${rawEmail}) plano=${selectedPlan}`);
+
+      return res.status(201).json({
+        success: true,
+        admin: {
+          id: newAdminId,
+          name: rawName,
+          email: rawEmail,
+          phone: normalizedPhone,
+          companyName: normalizedCompanyName || null,
+          subscription_status: subscriptionStatus,
+          subscription_expires_at: expiresAtIso,
+          created_at: nowIso,
+        },
+      });
+    } catch (err: any) {
+      console.error('[SuperAdmin] Erro inesperado ao criar administrador:', err?.message || err);
+      return res.status(500).json({
+        success: false,
+        error: 'Erro interno ao cadastrar novo administrador.',
+      });
     }
   });
 
@@ -5894,6 +6703,12 @@ await getMessaging().send({
   // Rotas dedicadas de Lojas Parceiras e Técnicos Parceiros (tabelas partner_stores / partner_technicians)
   registerPartnerRoutes(app, supabaseAdmin);
 
+  // Rota de leitura automática de estojo de teste de água via câmera
+  registerWaterTestRoutes(app, supabaseAdmin);
+
+  // Rotas de orçamentos de serviços avulsos (link direto WhatsApp + Portal do Cliente + agendamento manual)
+  registerQuoteRoutes(app, supabaseAdmin);
+
   // Vite middleware for development (must be mounted AFTER all API routes)
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
@@ -5906,7 +6721,34 @@ await getMessaging().send({
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    app.use(express.static(distPath, {
+      etag: true,
+      lastModified: true,
+      setHeaders: (res, filePath) => {
+        const normalizedPath = filePath.replace(/\\/g, '/');
+        const baseName = path.basename(normalizedPath).toLowerCase();
+
+        // Arquivos de entrada / PWA nunca ficam presos em cache antigo
+        if (baseName === 'index.html' || baseName === 'sw.js' || baseName === 'manifest.json') {
+          res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+          return;
+        }
+
+        // Bundles gerados pelo Vite em /assets/* possuem hash no nome (100% imutáveis por 1 ano)
+        if (normalizedPath.includes('/dist/assets/')) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          return;
+        }
+
+        // Mídia estática (imagens, ícones, áudios, vídeos, fontes): cache longo de 7 dias + CDN
+        if (/\.(png|jpe?g|webp|gif|svg|ico|mp3|mp4|woff2?|ttf|eot)$/i.test(baseName)) {
+          res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+          return;
+        }
+
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+      },
+    }));
     
     // Prevent silent SyntaxErrors: Return 404 for missing assets instead of index.html
     app.get('/assets/*', (req, res) => {
@@ -5914,6 +6756,7 @@ await getMessaging().send({
     });
 
     app.get('*', (req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
@@ -5929,7 +6772,7 @@ await getMessaging().send({
         const wa = validAdmin?.whatsapp_settings;
         if (wa?.astracallsUrl || wa?.useAstracalls) {
           const astracallsUrl = (wa.astracallsUrl || 'https://calls.rspiscinas.app.br').trim().replace(/\/$/, '');
-          const astracallsApiKey = wa.astracallsApiKey || 'rs_piscinas_segredo_2026';
+          const astracallsApiKey = wa.astracallsApiKey || process.env.ASTRACALLS_API_KEY || '';
           const sessionId = (wa.astracallsSessionId && wa.astracallsSessionId !== '8090cca3add0b8eb3e41efb9eec363e4')
             ? wa.astracallsSessionId
             : '757dd05190fdb99d166f4e1651fb4963';

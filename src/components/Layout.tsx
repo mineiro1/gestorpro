@@ -3,7 +3,7 @@ import { Outlet, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { useQueryClient } from '@tanstack/react-query';
-import {  Menu, Store, Wrench, X, Home, Users, UserCircle, Map, LogOut, Bell, MessageSquare, Headphones, Briefcase, History, Contact , Package, Settings, HelpCircle, RefreshCw, Receipt, BarChart3, Search, Moon, Sun, FileText } from 'lucide-react';
+import { Menu, Store, Wrench, X, Home, Users, UserCircle, Map, LogOut, Bell, MessageSquare, Headphones, Briefcase, History, Contact, Package, Settings, HelpCircle, RefreshCw, Receipt, BarChart3, Search, Moon, Sun, FileText, Activity } from 'lucide-react';
 import clsx from 'clsx';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
@@ -16,6 +16,7 @@ import { useTheme } from '../contexts/ThemeContext';
 import { evaluateSessionExpiry } from '../lib/chatSessionUtils';
 import { RS_LOGO_BASE64 } from '../assets/logoBase64';
 import { formatAstraCallsNumber, getBrazilianPhoneVariations } from '../lib/whatsapp';
+import OfflineSyncBar from './OfflineSyncBar';
 
 
 const NotificationBanner = () => {
@@ -501,6 +502,7 @@ const isSelf = payload.new.employee_id === userProfile.uid;
   ] : (isAdmin || isManager)
     ? [
         { name: 'Dashboard', path: '/dashboard', icon: Home },
+        { name: 'Operação ao Vivo', path: '/operacao-ao-vivo', icon: Activity },
         { name: 'Clientes', path: '/clients', icon: Users },
         { name: 'Produtos', path: '/products', icon: Package },
         { name: 'Agenda', path: '/agenda', icon: Contact },
@@ -808,6 +810,7 @@ const isSelf = payload.new.employee_id === userProfile.uid;
         </header>
 
         <NotificationBanner />
+        <OfflineSyncBar isClientRole={isClient} />
         <main className="flex-1 p-4 lg:p-7 overflow-y-auto overscroll-contain bg-[#F5F4F9] dark:bg-[#0F0A1A] text-[#1E1B2E] dark:text-[#F4F1FA] transition-colors duration-200">
           <Outlet context={{ availableClients, selectedClientId }} />
         </main>

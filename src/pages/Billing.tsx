@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
+import { getAuthHeaders } from '../lib/authFetch';
 import { openWhatsApp, sendMetaMessage, sendEvolutionMessage, sendAstraCallsMessage, getEffectiveWhatsAppProvider, resolveAdminWhatsAppSettings } from '../lib/whatsapp';
 import { formatClientMessageTemplate } from '../lib/messageTemplates';
 import { confirmDialog } from '../lib/feedbackBus';
@@ -10,7 +11,7 @@ import {
   Check, Send, FileText, Share2, Download
 } from 'lucide-react';
 import { generateReceiptImageBase64, downloadReceiptImage, copyReceiptImageToClipboard } from '../lib/receiptGenerator';
-import { getPersistentBusinessData, savePersistentBusinessData, DEFAULT_PIX_KEY, DEFAULT_PIX_RECEIVER } from '../lib/persistentBusinessData';
+import { getPersistentBusinessData, savePersistentBusinessData } from '../lib/persistentBusinessData';
 import { GenericPageSkeleton } from '../components/SkeletonLoaders';
 import NfseEmitPromptModal, { type NfsePromptTarget } from '../components/NfseEmitPromptModal';
 
@@ -87,14 +88,14 @@ export default function Billing() {
     onTheWayMessage: 'Olá {nome}! Seu técnico {tecnico} já está a caminho da sua residência. Previsão de chegada: ~15 minutos.',
     pixKey: '',
     pixReceiverName: '',
-    pixKeyType: 'phone',
+    pixKeyType: 'cnpj',
     autoAppendPix: true,
     autoScheduleTime: '09:00',
-    provider: 'astracalls',
-    useAstracalls: true,
-    astracallsUrl: 'https://calls.rspiscinas.app.br',
-    astracallsApiKey: 'rs_piscinas_segredo_2026',
-    astracallsSessionId: '757dd05190fdb99d166f4e1651fb4963',
+    provider: 'manual',
+    useAstracalls: false,
+    astracallsUrl: '',
+    astracallsApiKey: '',
+    astracallsSessionId: '',
     useEvolutionApi: false,
     evolutionApiUrl: '',
     evolutionApiKey: '',
@@ -114,7 +115,8 @@ export default function Billing() {
     setTestingPush(true);
     setPushStatusMessage(null);
     try {
-      const res = await fetch(`/api/notifications/trigger-due-reminders?adminId=${currentAdminId}`);
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/notifications/trigger-due-reminders?adminId=${currentAdminId}`, { headers });
       const data = await res.json();
       if (data.success) {
         const { dueTodayCount, overdueCount } = data.summary || {};
@@ -147,10 +149,10 @@ export default function Billing() {
       
       const isMeta = s?.useMetaApi && s?.provider === 'meta';
       const isEvo = s?.useEvolutionApi && s?.provider === 'evolution';
-      const isAstra = s?.provider === 'astracalls' || s?.useAstracalls || (!isMeta && !isEvo);
+      const isAstra = s?.provider === 'astracalls' || s?.useAstracalls || Boolean(s?.astracallsUrl && !isMeta && !isEvo);
 
-      const effectivePixKey = s?.pixKey || persistent.pixKey || DEFAULT_PIX_KEY;
-      const effectivePixReceiver = s?.pixReceiverName || persistent.pixReceiverName || DEFAULT_PIX_RECEIVER;
+      const effectivePixKey = s?.pixKey || persistent.pixKey || '';
+      const effectivePixReceiver = s?.pixReceiverName || persistent.pixReceiverName || '';
       const effectivePixKeyType = s?.pixKeyType || persistent.pixKeyType || 'cnpj';
       const effectiveAutoAppend = s?.autoAppendPix !== undefined ? s.autoAppendPix : (persistent.autoAppendPix !== false);
 
@@ -160,8 +162,8 @@ export default function Billing() {
         reminderDays: s?.reminderDays ?? 3,
         reminderMessage: s?.reminderMessage || 'Olá {nome}, tudo bem? Passando para lembrar que sua mensalidade no valor de R$ {valor} vence no dia {vencimento}.',
         delayedMessage: s?.delayedMessage || 'Olá {nome}, tudo bem? Consta em nosso sistema que a sua mensalidade do dia {vencimento} no valor de R$ {valor} está pendente. Poderia verificá-la, por favor?',
-        reportMessage1: (s?.reportMessage1 || 'Olá,{Primeiro nome do cliente}! 😊 Passando para avisar que já estive aí e fiz a limpeza da sua piscina. 💦✨\nPara acompanhar o serviço executado acesse:\nwww.rspiscinas.app.br/client-panel\nLogin: {telefone de cadastro do cliente}\nSenha: {telefone de cadastro do cliente}').replace(/https:\/\/www\.rspiscinas\.app\.br\/client-panel/gi, 'www.rspiscinas.app.br/client-panel'),
-        reportMessage2: (s?.reportMessage2 || 'Olá,{Primeiro nome do cliente}! 😊 Passando para avisar que já estive aí e fiz a limpeza da sua piscina. 💦✨\nPara acompanhar o serviço executado acesse:\nwww.rspiscinas.app.br/client-panel\nLogin: {telefone de cadastro do cliente}\nSenha: {telefone de cadastro do cliente}').replace(/https:\/\/www\.rspiscinas\.app\.br\/client-panel/gi, 'www.rspiscinas.app.br/client-panel'),
+        reportMessage1: s?.reportMessage1 || 'Olá,{Primeiro nome do cliente}! 😊 Passando para avisar que já estive aí e fiz a limpeza da sua piscina. 💦✨\nPara acompanhar o serviço executado acesse:\n{link_portal}\nLogin: {telefone de cadastro do cliente}\nSenha: {telefone de cadastro do cliente}',
+        reportMessage2: s?.reportMessage2 || 'Olá,{Primeiro nome do cliente}! 😊 Passando para avisar que já estive aí e fiz a limpeza da sua piscina. 💦✨\nPara acompanhar o serviço executado acesse:\n{link_portal}\nLogin: {telefone de cadastro do cliente}\nSenha: {telefone de cadastro do cliente}',
         receiptMessage: s?.receiptMessage || 'Olá {nome}! Confirmamos o recebimento da sua mensalidade referente a {mes} no valor de R$ {valor}. Muito obrigado pela confiança e pontualidade! 💦✨\n\n*Comprovante de Quitação*\n• Cliente: {nome}\n• Valor Pago: R$ {valor}\n• Data: {data_pagamento}\n• Próximo Vencimento: {proximo_vencimento}',
         onTheWayMessage: s?.onTheWayMessage || 'Olá {nome}! Seu técnico {tecnico} já está a caminho da sua residência. Previsão de chegada: ~15 minutos.',
         pixKey: effectivePixKey,
@@ -169,13 +171,11 @@ export default function Billing() {
         pixKeyType: effectivePixKeyType,
         autoAppendPix: effectiveAutoAppend,
         autoScheduleTime: s?.autoScheduleTime || '09:00',
-        provider: isAstra ? 'astracalls' : (isEvo ? 'evolution' : (isMeta ? 'meta' : 'web')),
+        provider: isAstra ? 'astracalls' : (isEvo ? 'evolution' : (isMeta ? 'meta' : 'manual')),
         useAstracalls: isAstra,
-        astracallsUrl: s?.astracallsUrl || 'https://calls.rspiscinas.app.br',
-        astracallsApiKey: s?.astracallsApiKey || 'rs_piscinas_segredo_2026',
-        astracallsSessionId: (s?.astracallsSessionId && s.astracallsSessionId !== '8090cca3add0b8eb3e41efb9eec363e4')
-          ? s.astracallsSessionId
-          : '757dd05190fdb99d166f4e1651fb4963',
+        astracallsUrl: s?.astracallsUrl || '',
+        astracallsApiKey: s?.astracallsApiKey || '',
+        astracallsSessionId: s?.astracallsSessionId || '',
         useEvolutionApi: isEvo,
         evolutionApiUrl: s?.evolutionApiUrl || '',
         evolutionApiKey: s?.evolutionApiKey || '',
@@ -205,8 +205,8 @@ export default function Billing() {
       const currentLive = (liveUserRow?.whatsapp_settings || {}) as any;
       const localCurrent = (userProfile.whatsappSettings || {}) as any;
 
-      const effectivePixKey = (waSettings.pixKey || '').trim() || currentLive.pixKey || localCurrent.pixKey || DEFAULT_PIX_KEY;
-      const effectivePixReceiver = (waSettings.pixReceiverName || '').trim() || currentLive.pixReceiverName || localCurrent.pixReceiverName || DEFAULT_PIX_RECEIVER;
+      const effectivePixKey = (waSettings.pixKey || '').trim();
+      const effectivePixReceiver = (waSettings.pixReceiverName || '').trim();
       const preservedSecurityNotes = currentLive.client_security_notes || localCurrent.client_security_notes || {};
 
       const newSettings = {

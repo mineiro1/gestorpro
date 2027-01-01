@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { getApiUrl } from './apiConfig';
+import { getAuthHeaders } from './authFetch';
 export { getBrazilianPhoneVariations, type PhoneVariations } from './phoneUtils';
 
 // Client-side idempotency cache to prevent duplicate dispatches within 30 seconds
@@ -274,9 +275,10 @@ export async function uploadMediaToPublicStorage(
   // 1. Tentar upload via backend autenticado (com service role key, sem restrição de RLS)
   try {
     const uploadUrl = getApiUrl('/api/chat/upload');
+    const uploadHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
     const res = await fetch(uploadUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: uploadHeaders,
       body: JSON.stringify({ mediaBase64, mimeType })
     });
     if (res.ok) {
@@ -386,13 +388,11 @@ export async function checkWhatsAppMessageStatus(
           return 'sent';
         }
       }
-    } else if (waSettings?.useAstracalls !== false && (waSettings?.astracallsUrl || waSettings?.provider === 'astracalls')) {
-      // 3. AstraCalls
-      const astracallsUrl = (waSettings?.astracallsUrl || 'https://calls.rspiscinas.app.br').trim().replace(/\/$/, '');
-      const astracallsApiKey = waSettings?.astracallsApiKey || 'rs_piscinas_segredo_2026';
-      const sessionId = (waSettings?.astracallsSessionId && waSettings.astracallsSessionId !== '8090cca3add0b8eb3e41efb9eec363e4')
-        ? waSettings.astracallsSessionId
-        : '757dd05190fdb99d166f4e1651fb4963';
+    } else if (waSettings?.useAstracalls !== false && waSettings?.astracallsUrl && waSettings?.astracallsSessionId) {
+      // 3. AstraCalls (somente com credenciais configuradas pela própria conta)
+      const astracallsUrl = String(waSettings.astracallsUrl).trim().replace(/\/$/, '');
+      const astracallsApiKey = waSettings?.astracallsApiKey || '';
+      const sessionId = String(waSettings.astracallsSessionId).trim();
       const url = `${astracallsUrl}/api/sessions/${sessionId}/messages/${externalId}`;
       const res = await fetch(url, {
         headers: { 'X-Api-Key': astracallsApiKey }
@@ -441,14 +441,16 @@ export const sendAstraCallsMessage = async (
     }
   }
 
-  const astracallsUrl = (waSettings?.astracallsUrl || 'https://calls.rspiscinas.app.br').trim().replace(/\/$/, '');
-  const astracallsApiKey = waSettings?.astracallsApiKey || 'rs_piscinas_segredo_2026';
-  let sessionId = (waSettings?.astracallsSessionId && waSettings.astracallsSessionId !== '8090cca3add0b8eb3e41efb9eec363e4')
-    ? waSettings.astracallsSessionId
-    : '757dd05190fdb99d166f4e1651fb4963';
+  const astracallsUrl = String(waSettings?.astracallsUrl || '').trim().replace(/\/$/, '');
+  const astracallsApiKey = String(waSettings?.astracallsApiKey || '').trim();
+  let sessionId = String(waSettings?.astracallsSessionId || '').trim();
 
-  // Se a sessão configurada for inexistente ou legada, busca a sessão ativa no servidor
-  if (!waSettings?.astracallsSessionId || waSettings?.astracallsSessionId === '8090cca3add0b8eb3e41efb9eec363e4') {
+  if (!astracallsUrl) {
+    throw new Error('URL do servidor AstraCalls não configurada para esta conta. Preencha em Configurações.');
+  }
+
+  // Se o admin informou a própria URL do servidor mas ainda não tem sessionId salvo, consulta o próprio servidor configurado
+  if (!sessionId) {
     try {
       const sRes = await fetch(`${astracallsUrl}/api/sessions`, {
         headers: { 'X-Api-Key': astracallsApiKey }
@@ -461,12 +463,17 @@ export const sendAstraCallsMessage = async (
     } catch (e) {}
   }
 
+  if (!sessionId) {
+    throw new Error('Session ID do AstraCalls não configurado para esta conta. Preencha ou pareie em Configurações.');
+  }
+
   // 1. Tentar primeiro via backend proxy (/api/chat/send)
   try {
     const backendUrl = getApiUrl('/api/chat/send');
+    const sendHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
     const bRes = await fetch(backendUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: sendHeaders,
       body: JSON.stringify({
         recipient: targetNumber,
         clientPhone: targetNumber,
@@ -633,9 +640,10 @@ export const sendEvolutionMessage = async (
   // 1. Tentar primeiro via backend proxy (/api/chat/send) para upload automático e envio server-to-server sem restrições de CORS
   try {
     const backendUrl = getApiUrl('/api/chat/send');
+    const evoSendHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
     const bRes = await fetch(backendUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: evoSendHeaders,
       body: JSON.stringify({
         recipient: targetNumber,
         clientPhone: targetNumber,

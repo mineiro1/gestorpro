@@ -1,13 +1,22 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
-import { History, MapPin, X, Download, Filter, Edit, Trash2, RefreshCw } from 'lucide-react';
+import { History, MapPin, X, Download, Filter, Edit, Trash2, RefreshCw, Droplets, Eye, CheckCircle, Camera, Clock } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { openMap } from '../lib/maps';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { useRealtimeUpdates } from '../hooks/useRealtimeUpdates';
 import { GenericPageSkeleton } from '../components/SkeletonLoaders';
+import { parseMultiPoolVisit, getVisitPhotoLabels } from '../lib/multiPoolReport';
+import {
+  extractRemoteSubmissionInfo,
+  extractVisitTiming,
+  formatCleaningDuration,
+  formatDistanceShort,
+  formatTimeHHMM,
+  getArrivalSourceLabel,
+} from '../lib/visitGeofenceService';
 
 export default function VisitsHistory() {
   const { userProfile, isAdmin, isManager } = useAuth();
@@ -21,6 +30,7 @@ export default function VisitsHistory() {
   const [loading, setLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [fullscreenImage, setFullscreenImage] = useState<string | null>(null);
+  const [viewingVisitDetails, setViewingVisitDetails] = useState<any | null>(null);
 
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [visitToDelete, setVisitToDelete] = useState<string | null>(null);
@@ -122,6 +132,31 @@ export default function VisitsHistory() {
     return keep;
   });
 
+  const cleaningTimeSummary = React.useMemo(() => {
+    let totalMinutes = 0;
+    let timedCount = 0;
+    let gpsDetectedCount = 0;
+    for (const v of filteredVisits) {
+      const timing = extractVisitTiming(v.location);
+      if (timing) {
+        totalMinutes += timing.durationMinutes;
+        timedCount += 1;
+        if (
+          timing.arrivalSource === 'gps_geofence' ||
+          timing.arrivalSource === 'gps_background_trail'
+        ) {
+          gpsDetectedCount += 1;
+        }
+      }
+    }
+    return {
+      timedCount,
+      gpsDetectedCount,
+      avgMinutes: timedCount > 0 ? Math.round(totalMinutes / timedCount) : 0,
+      totalMinutes,
+    };
+  }, [filteredVisits]);
+
   // Edit Modal State
   const [editingVisit, setEditingVisit] = useState<any | null>(null);
   const [editDate, setEditDate] = useState<string>('');
@@ -204,22 +239,30 @@ export default function VisitsHistory() {
       const clientName = clients[visit.client_id]?.name || 'Cliente Removido';
       const empName = visit.employee_id ? (employees[visit.employee_id]?.name || 'Colaborador') : 'Administrador';
       const dateStr = visit.date ? new Date(visit.date).toLocaleString('pt-BR') : '-';
+      const timing = extractVisitTiming(visit.location);
+      const remoteInfo = extractRemoteSubmissionInfo(visit.location);
+      const durationStr = timing
+        ? `${formatCleaningDuration(timing.durationMinutes)} (${formatTimeHHMM(timing.arrivedAt)} - ${formatTimeHHMM(timing.finishedAt)})${timing.finishedRemotely ? ' [Baixa fora do local]' : ''}`
+        : remoteInfo?.noGpsStayDetected
+        ? `Fora do local (${formatDistanceShort(remoteInfo.finishDistanceMeters)}) - Sem GPS no imóvel`
+        : '-';
       
       return [
         dateStr,
         clientName,
         empName,
+        durationStr,
         visit.notes || ''
       ];
     });
 
     autoTable(doc, {
       startY: subtitle ? 35 : 30,
-      head: [['Data/Hora', 'Cliente', 'Colaborador', 'Observações']],
+      head: [['Data/Hora', 'Cliente', 'Colaborador', 'Tempo Limpeza', 'Observações']],
       body: tableData,
       theme: 'grid',
       headStyles: { fillColor: [30, 58, 138] }, // This uses bg-primary approximately
-      styles: { fontSize: 9 }
+      styles: { fontSize: 8.5 }
     });
 
     doc.save('relatorio_visitas.pdf');
@@ -303,6 +346,49 @@ export default function VisitsHistory() {
         )}
       </div>
 
+      {cleaningTimeSummary.timedCount > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="bg-white rounded-2xl border border-[#E6E2F0] p-4 shadow-[0_1px_3px_rgba(46,11,92,0.05)] flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center shrink-0">
+              <Clock size={19} />
+            </div>
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#6B6782]">Tempo Médio / Limpeza</p>
+              <p className="text-lg font-black text-[#1E1B2E] tabular-nums">
+                {formatCleaningDuration(cleaningTimeSummary.avgMinutes)}
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-[#E6E2F0] p-4 shadow-[0_1px_3px_rgba(46,11,92,0.05)] flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#F5F0FF] text-[#6B21A8] border border-[#E9D5FF] flex items-center justify-center shrink-0">
+              <MapPin size={19} />
+            </div>
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#6B6782]">Visitas Cronometradas</p>
+              <p className="text-lg font-black text-[#1E1B2E] tabular-nums">
+                {cleaningTimeSummary.timedCount}{' '}
+                <span className="text-xs font-semibold text-[#6B6782]">
+                  ({cleaningTimeSummary.gpsDetectedCount} por GPS)
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-[#E6E2F0] p-4 shadow-[0_1px_3px_rgba(46,11,92,0.05)] flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-sky-50 text-sky-700 border border-sky-200 flex items-center justify-center shrink-0">
+              <History size={19} />
+            </div>
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#6B6782]">Tempo Total em Campo</p>
+              <p className="text-lg font-black text-[#1E1B2E] tabular-nums">
+                {formatCleaningDuration(cleaningTimeSummary.totalMinutes)}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(46,11,92,0.05)] border border-[#E6E2F0] overflow-hidden">
         {filteredVisits.length === 0 ? (
           <div className="p-10 text-center text-[#6B6782]">
@@ -316,6 +402,7 @@ export default function VisitsHistory() {
                   <th className="p-4 font-bold">Data/Hora</th>
                   <th className="p-4 font-bold">Cliente</th>
                   <th className="p-4 font-bold">Colaborador</th>
+                  <th className="p-4 font-bold">Tempo de Limpeza</th>
                   <th className="p-4 font-bold">Observações</th>
                   <th className="p-4 font-bold">Anexos</th>
                   {(isAdmin || isManager) && <th className="p-4 font-bold text-right">Ações</th>}
@@ -325,6 +412,9 @@ export default function VisitsHistory() {
                 {filteredVisits.map((visit) => {
                   const clientName = clients[visit.client_id]?.name || 'Cliente Removido';
                   const empName = visit.employee_id ? (employees[visit.employee_id]?.name || 'Colaborador') : 'Administrador';
+                  const parsedMulti = parseMultiPoolVisit(visit.notes, visit.photo_urls, visit.photo_url);
+                  const labeledPhotos = getVisitPhotoLabels(visit.notes, visit.photo_urls, visit.photo_url);
+                  const timing = extractVisitTiming(visit.location);
                   
                   return (
                     <tr key={visit.id} className="border-b border-[#EFEBF7] hover:bg-[#FAF8FF] transition-colors">
@@ -332,41 +422,104 @@ export default function VisitsHistory() {
                         {visit.date ? new Date(visit.date).toLocaleString('pt-BR') : '-'}
                       </td>
                       <td className="p-4 font-semibold text-[#1E1B2E]">
-                        {clients[visit.client_id] && (isAdmin || isManager) ? (
-                          <Link to={`/clients/${visit.client_id}`} className="text-[#6B21A8] hover:underline">
-                            {clientName}
-                          </Link>
-                        ) : clientName}
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {clients[visit.client_id] && (isAdmin || isManager) ? (
+                            <Link to={`/clients/${visit.client_id}`} className="text-[#6B21A8] hover:underline">
+                              {clientName}
+                            </Link>
+                          ) : clientName}
+                          {parsedMulti.isMultiPool && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F3E8FF] text-[#6B21A8] text-[11px] font-bold">
+                              <Droplets size={11} />
+                              {parsedMulti.pools.length} piscinas
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="p-4 text-sm text-[#6B6782]">
                         {empName}
                       </td>
-                      <td className="p-4 text-sm text-gray-700 max-w-sm truncate" title={visit.notes}>
-                        {visit.notes}
+                      <td className="p-4 whitespace-nowrap">
+                        {timing ? (
+                          <div>
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-200 tabular-nums"
+                              title={`${getArrivalSourceLabel(timing.arrivalSource)}`}
+                            >
+                              <Clock size={12} className="text-emerald-600" />
+                              {formatCleaningDuration(timing.durationMinutes)}
+                            </span>
+                            <div className="text-[11px] text-[#6B6782] mt-0.5 tabular-nums">
+                              {formatTimeHHMM(timing.arrivedAt)} → {formatTimeHHMM(timing.finishedAt)}
+                            </div>
+                            {timing.finishedRemotely && (
+                              <div
+                                className="text-[10px] font-bold text-amber-700 mt-0.5"
+                                title={
+                                  timing.submittedAt
+                                    ? `Relatório enviado às ${formatTimeHHMM(timing.submittedAt)} longe do cliente`
+                                    : 'Relatório enviado longe do imóvel'
+                                }
+                              >
+                                Baixa fora do local
+                                {timing.finishDistanceMeters
+                                  ? ` (${formatDistanceShort(timing.finishDistanceMeters)})`
+                                  : ''}
+                                {timing.submittedAt ? ` às ${formatTimeHHMM(timing.submittedAt)}` : ''}
+                              </div>
+                            )}
+                          </div>
+                        ) : (() => {
+                          const remoteInfo = extractRemoteSubmissionInfo(visit.location);
+                          if (remoteInfo?.noGpsStayDetected) {
+                            return (
+                              <div>
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                                  <MapPin size={11} className="text-amber-600" />
+                                  Fora do local
+                                  {remoteInfo.finishDistanceMeters
+                                    ? ` (${formatDistanceShort(remoteInfo.finishDistanceMeters)})`
+                                    : ''}
+                                </span>
+                                <div className="text-[10px] text-amber-700 mt-0.5">
+                                  Sem passagem GPS no imóvel
+                                </div>
+                              </div>
+                            );
+                          }
+                          return <span className="text-xs text-slate-400">—</span>;
+                        })()}
+                      </td>
+                      <td className="p-4 text-sm text-gray-700 max-w-sm">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate" title={visit.notes}>
+                            {parsedMulti.isMultiPool
+                              ? parsedMulti.pools.map((p) => p.poolName).join(' · ')
+                              : visit.notes}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setViewingVisitDetails(visit)}
+                            className="shrink-0 inline-flex items-center gap-1 text-xs font-semibold text-[#6B21A8] bg-[#F5F0FF] hover:bg-[#E9D5FF] px-2 py-1 rounded-md transition-colors cursor-pointer"
+                            title="Ver relatório completo"
+                          >
+                            <Eye size={12} />
+                            Detalhes
+                          </button>
+                        </div>
                       </td>
                       <td className="p-4">
-                        <div className="flex gap-2">
-                          {visit.photo_url && (!visit.photo_urls || visit.photo_urls.length === 0) && (
-                            <button 
-                              onClick={() => setFullscreenImage(visit.photo_url)}
-                              className="text-xs bg-gray-200 hover:bg-gray-300 px-2 py-1 rounded text-gray-800 transition-colors"
+                        <div className="flex gap-1.5 flex-wrap items-center">
+                          {labeledPhotos.map((item, index) => (
+                            <button
+                              key={index}
+                              type="button"
+                              onClick={() => setFullscreenImage(item.url)}
+                              className="text-xs bg-gray-200 hover:bg-gray-300 px-2 py-1 rounded text-gray-800 transition-colors cursor-pointer"
                             >
-                              Ver Foto
+                              {item.label}
                             </button>
-                          )}
-                          {visit.photo_urls && visit.photo_urls.length > 0 && (
-                            <div className="flex gap-1 flex-wrap">
-                               {visit.photo_urls.map((photo: string, index: number) => (
-                                 <button
-                                   key={index}
-                                   onClick={() => setFullscreenImage(photo)}
-                                   className="text-xs bg-gray-200 hover:bg-gray-300 px-2 py-1 rounded text-gray-800 transition-colors"
-                                 >
-                                   Foto {index + 1}
-                                 </button>
-                               ))}
-                            </div>
-                          )}
+                          ))}
                           {isAdmin && visit.location && (
                             <button 
                               type="button"
@@ -382,7 +535,7 @@ export default function VisitsHistory() {
                                 }
                                 if(lat && lng) openMap({ lat, lng });
                               }}
-                              className="text-xs font-semibold text-[#6B21A8] bg-[#F3E8FF] px-2.5 py-1 rounded-lg hover:bg-[#E9D5FF] flex items-center transition-colors border-none"
+                              className="text-xs font-semibold text-[#6B21A8] bg-[#F3E8FF] px-2.5 py-1 rounded-lg hover:bg-[#E9D5FF] flex items-center transition-colors border-none cursor-pointer"
                             >
                               <MapPin size={12} className="mr-1" /> Mapa
                             </button>
@@ -417,6 +570,239 @@ export default function VisitsHistory() {
           </div>
         )}
       </div>
+
+      {viewingVisitDetails && (() => {
+        const parsedMulti = parseMultiPoolVisit(
+          viewingVisitDetails.notes,
+          viewingVisitDetails.photo_urls,
+          viewingVisitDetails.photo_url
+        );
+        const detailClientName = clients[viewingVisitDetails.client_id]?.name || 'Cliente';
+        const detailEmpName = viewingVisitDetails.employee_id
+          ? employees[viewingVisitDetails.employee_id]?.name || 'Colaborador'
+          : 'Administrador';
+
+        return (
+          <div className="fixed inset-0 bg-black/60 z-[70] flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-2xl border border-[#E6E2F0] w-full max-w-2xl max-h-[88vh] overflow-hidden flex flex-col">
+              <div className="h-1.5 bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED] shrink-0" />
+              <div className="px-6 py-4 border-b border-[#EFEBF7] flex items-start justify-between gap-3 shrink-0">
+                <div>
+                  <h3 className="text-lg font-extrabold text-[#1E1B2E]">
+                    Relatório da Visita — {detailClientName}
+                  </h3>
+                  <p className="text-xs text-[#6B6782] mt-0.5">
+                    {viewingVisitDetails.date ? new Date(viewingVisitDetails.date).toLocaleString('pt-BR') : '-'} · Técnico: <strong className="text-[#1E1B2E]">{detailEmpName}</strong>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewingVisitDetails(null)}
+                  className="p-1.5 text-[#6B6782] hover:text-[#1E1B2E] hover:bg-[#F5F4F9] rounded-lg cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="p-6 overflow-y-auto space-y-4 flex-1">
+                {(() => {
+                  const detailTiming = extractVisitTiming(viewingVisitDetails.location);
+                  const detailRemote = extractRemoteSubmissionInfo(viewingVisitDetails.location);
+                  if (!detailTiming && !detailRemote) return null;
+                  if (!detailTiming && detailRemote?.noGpsStayDetected) {
+                    return (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 flex items-center gap-2.5">
+                        <div className="w-9 h-9 rounded-lg bg-amber-500 text-white flex items-center justify-center shrink-0">
+                          <MapPin size={17} />
+                        </div>
+                        <div>
+                          <p className="text-xs font-extrabold text-amber-950">
+                            Baixa enviada fora do local do cliente
+                            {detailRemote.finishDistanceMeters
+                              ? ` (${formatDistanceShort(detailRemote.finishDistanceMeters)} de distância)`
+                              : ''}
+                          </p>
+                          <p className="text-[11px] text-amber-800">
+                            Nenhuma permanência GPS foi detectada no imóvel hoje para calcular o tempo de limpeza.
+                            {detailRemote.submittedAt
+                              ? ` Envio às ${formatTimeHHMM(detailRemote.submittedAt)}.`
+                              : ''}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  }
+                  if (!detailTiming) return null;
+                  return (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-9 h-9 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                          <Clock size={17} />
+                        </div>
+                        <div>
+                          <p className="text-xs font-extrabold text-emerald-950">
+                            Tempo Total de Limpeza: {formatCleaningDuration(detailTiming.durationMinutes)}
+                          </p>
+                          <p className="text-[11px] text-emerald-800">
+                            Chegada (GPS): <strong>{formatTimeHHMM(detailTiming.arrivedAt)}</strong> · Término (Foto):{' '}
+                            <strong>{formatTimeHHMM(detailTiming.finishedAt)}</strong> ·{' '}
+                            {getArrivalSourceLabel(detailTiming.arrivalSource)}
+                            {detailTiming.arrivalDistanceMeters !== null &&
+                            detailTiming.arrivalDistanceMeters !== undefined
+                              ? ` (${detailTiming.arrivalDistanceMeters}m do imóvel)`
+                              : ''}
+                          </p>
+                          {detailTiming.finishedRemotely && (
+                            <p className="text-[11px] font-semibold text-amber-800 mt-1">
+                              Baixa enviada longe do cliente
+                              {detailTiming.finishDistanceMeters
+                                ? ` (${formatDistanceShort(detailTiming.finishDistanceMeters)})`
+                                : ''}
+                              {detailTiming.submittedAt
+                                ? ` às ${formatTimeHHMM(detailTiming.submittedAt)}`
+                                : ''}
+                              {' — '}chegada registrada pelo GPS e término pelo horário da foto.
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+                {parsedMulti.prefixNote && (
+                  <p className="text-xs font-semibold text-[#5B21B6] bg-[#F5F0FF] px-3 py-2 rounded-lg border border-[#E6DCF8]">
+                    {parsedMulti.prefixNote}
+                  </p>
+                )}
+                {parsedMulti.pools.map((pool) => (
+                  <div
+                    key={pool.poolIndex}
+                    className="rounded-xl border border-[#DDD6EB] bg-[#FAF9FC] overflow-hidden"
+                  >
+                    {parsedMulti.isMultiPool && (
+                      <div className="px-4 py-2.5 bg-[#F5F0FF] border-b border-[#EFEBF7] flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <span className="w-6 h-6 rounded-lg bg-[#6B21A8] text-white text-xs font-extrabold flex items-center justify-center">
+                            {pool.poolIndex}
+                          </span>
+                          <span className="text-sm font-extrabold text-[#2E0B5C]">{pool.poolName}</span>
+                        </div>
+                        {pool.photos.length > 0 && (
+                          <span className="inline-flex items-center gap-1 text-xs font-bold text-[#6B21A8]">
+                            <Camera size={12} />
+                            {pool.photos.length} {pool.photos.length === 1 ? 'foto' : 'fotos'}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    <div className="p-4 space-y-3">
+                      {pool.mainNotes && (
+                        <p className="text-sm text-[#1E1B2E] whitespace-pre-wrap bg-white p-3 rounded-lg border border-[#E6E2F0]">
+                          {pool.mainNotes}
+                        </p>
+                      )}
+                      {pool.tarefas.length > 0 && (
+                        <div>
+                          <h4 className="text-[11px] font-bold uppercase tracking-wider text-[#6B21A8] mb-1.5">
+                            Serviços Executados
+                          </h4>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {pool.tarefas.map((t, idx) => (
+                              <div key={idx} className="flex items-center gap-1.5 text-xs text-[#1E1B2E]">
+                                <CheckCircle size={13} className="text-emerald-600 shrink-0" />
+                                <span>{t}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {pool.parametros.length > 0 && (
+                        <div>
+                          <h4 className="text-[11px] font-bold uppercase tracking-wider text-[#6B21A8] mb-1.5">
+                            Parâmetros da Água
+                          </h4>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                            {pool.parametros.map((p, idx) => (
+                              <div key={idx} className="bg-white p-2 rounded-lg border border-[#E6E2F0]">
+                                <span className="block text-[10px] font-semibold text-[#6B6782]">{p.label}</span>
+                                <span className="block text-sm font-bold text-[#6B21A8]">{p.value}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {pool.produtos.length > 0 && (
+                        <div>
+                          <h4 className="text-[11px] font-bold uppercase tracking-wider text-[#6B21A8] mb-1.5">
+                            Produtos Utilizados
+                          </h4>
+                          <div className="flex flex-wrap gap-1.5">
+                            {pool.produtos.map((prod, idx) => (
+                              <span
+                                key={idx}
+                                className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#F3E8FF] text-[#6B21A8] border border-[#E9D5FF]"
+                              >
+                                {prod}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {pool.photos.length > 0 && (
+                        <div>
+                          <h4 className="text-[11px] font-bold uppercase tracking-wider text-[#6B21A8] mb-1.5">
+                            {parsedMulti.isMultiPool ? `Fotos — ${pool.poolName}` : 'Fotos do Atendimento'}
+                          </h4>
+                          <div className="flex gap-2.5 overflow-x-auto pb-1">
+                            {pool.photos.map((photo, idx) => (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => setFullscreenImage(photo)}
+                                className="relative shrink-0 rounded-xl overflow-hidden border border-[#E6E2F0] cursor-pointer"
+                              >
+                                <img
+                                  src={photo}
+                                  alt={`${pool.poolName} - Foto ${idx + 1}`}
+                                  className="w-28 h-28 object-cover hover:opacity-90 transition-opacity"
+                                />
+                                <span className="absolute bottom-1 left-1 bg-black/70 text-white text-[10px] font-bold px-1.5 py-0.5 rounded">
+                                  Foto {idx + 1}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {parsedMulti.unlinkedPhotos.length > 0 && (
+                  <div className="flex gap-2.5 overflow-x-auto pb-1">
+                    {parsedMulti.unlinkedPhotos.map((photo, idx) => (
+                      <img
+                        key={idx}
+                        src={photo}
+                        alt={`Foto adicional ${idx + 1}`}
+                        onClick={() => setFullscreenImage(photo)}
+                        className="w-28 h-28 object-cover rounded-xl border border-[#E6E2F0] cursor-pointer"
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="px-6 py-3.5 border-t border-[#EFEBF7] flex justify-end shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setViewingVisitDetails(null)}
+                  className="px-4 py-2 bg-[#6B21A8] text-white rounded-lg text-sm font-semibold hover:bg-[#581C87] cursor-pointer"
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {fullscreenImage && (
         <div className="fixed inset-0 bg-black/90 z-[100] flex items-center justify-center p-4">

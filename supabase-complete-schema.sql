@@ -244,6 +244,8 @@ CREATE INDEX IF NOT EXISTS idx_call_logs_created_at
   ON public.call_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_call_logs_client_id
   ON public.call_logs(client_id);
+CREATE INDEX IF NOT EXISTS idx_call_logs_admin_id
+  ON public.call_logs(admin_id);
 
 ALTER TABLE public.call_logs DISABLE ROW LEVEL SECURITY;
 

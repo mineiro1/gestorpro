@@ -20,15 +20,19 @@ export interface PersistentLocationStatus {
   hasLocationPermission: boolean;
   hasBackgroundLocation: boolean;
   ignoringBatteryOptimizations: boolean;
+  lastSuccessAt?: string;
+  lastError?: string;
 }
 
 export interface PersistentLocationPluginInterface {
   startTracking(options: PersistentLocationStartOptions): Promise<PersistentLocationStatus>;
   updateContext(options: { currentClientName: string }): Promise<{ updated: boolean }>;
+  syncNow(): Promise<PersistentLocationStatus>;
   stopTracking(): Promise<{ stopped: boolean }>;
   getStatus(): Promise<PersistentLocationStatus>;
   requestBackgroundPermission(): Promise<PersistentLocationStatus>;
   requestIgnoreBatteryOptimizations(): Promise<PersistentLocationStatus>;
+  openAppSettings(): Promise<PersistentLocationStatus>;
 }
 
 const PersistentLocation = registerPlugin<PersistentLocationPluginInterface>('PersistentLocation');
@@ -53,7 +57,7 @@ export async function startPersistentAndroidTracking(
     return await PersistentLocation.startTracking({
       ...options,
       notificationTitle: options.notificationTitle || 'RS Piscinas',
-      notificationText: options.notificationText || 'Ativo',
+      notificationText: options.notificationText || 'Ativo em segundo plano',
     });
   } catch (err) {
     console.warn('[PersistentLocation] Falha ao iniciar serviço nativo Android:', err);
@@ -66,6 +70,15 @@ export async function updatePersistentAndroidContext(currentClientName: string):
   try {
     await PersistentLocation.updateContext({ currentClientName });
   } catch {}
+}
+
+export async function triggerPersistentAndroidSyncNow(): Promise<PersistentLocationStatus | null> {
+  if (!isPersistentAndroidPluginAvailable()) return null;
+  try {
+    return await PersistentLocation.syncNow();
+  } catch {
+    return null;
+  }
 }
 
 export async function stopPersistentAndroidTracking(): Promise<void> {
@@ -97,6 +110,15 @@ export async function requestPersistentAndroidBatteryExemption(): Promise<Persis
   if (!isPersistentAndroidPluginAvailable()) return null;
   try {
     return await PersistentLocation.requestIgnoreBatteryOptimizations();
+  } catch {
+    return null;
+  }
+}
+
+export async function openPersistentAndroidAppSettings(): Promise<PersistentLocationStatus | null> {
+  if (!isPersistentAndroidPluginAvailable()) return null;
+  try {
+    return await PersistentLocation.openAppSettings();
   } catch {
     return null;
   }

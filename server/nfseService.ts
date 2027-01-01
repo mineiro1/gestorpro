@@ -169,19 +169,19 @@ let bucketReadyPromise: Promise<boolean> | null = null;
 export function getDefaultFiscalConfig(): NfseFiscalConfig {
   return {
     environment: 'homologacao',
-    cnpj: '37666108000128',
-    razaoSocial: 'RS Piscinas',
+    cnpj: '',
+    razaoSocial: '',
     inscricaoMunicipal: '',
-    codigoMunicipioIbge: '5002704',
-    municipioNome: 'Campo Grande - MS',
-    cnae: '8129-0/00',
-    codigoTributacaoNacional: '071002',
-    nbs: '1.1803.29.00',
+    codigoMunicipioIbge: '',
+    municipioNome: '',
+    cnae: '',
+    codigoTributacaoNacional: '',
+    nbs: '',
     regimeTributario: 'simples_nacional',
-    anexoSimples: 'IV',
+    anexoSimples: '',
     retencaoIss: false,
-    aliquotaSimplesAprox: 4.5,
-    descricaoPadrao: 'Limpeza e manutenção de piscinas',
+    aliquotaSimplesAprox: 0,
+    descricaoPadrao: '',
     serieDpsHomologacao: '00001',
     proximoNumeroDpsHomologacao: 1,
     serieDpsProducao: '00001',
@@ -1095,30 +1095,46 @@ async function loadFiscalConfig(
   supabaseAdmin: SupabaseClient,
   adminId: string
 ): Promise<NfseFiscalConfig> {
-  const safeAdmin = sanitizeIdSegment(adminId);
+  const cleanAdminId = String(adminId || '').trim();
+  if (!cleanAdminId) {
+    throw new Error('Administrador não identificado para carregar configuração fiscal.');
+  }
+  const safeAdmin = sanitizeIdSegment(cleanAdminId);
   const defaults = getDefaultFiscalConfig();
 
-  // 1. Prioriza tabela dedicada public.nfse_configs no PostgreSQL/Supabase
+  const ensureOwnCertVault = async (cfg: NfseFiscalConfig): Promise<NfseFiscalConfig> => {
+    if (!cfg.certMeta?.configured) return cfg;
+    const vaultBuf = await readPrivateBuffer(supabaseAdmin, `vault/${safeAdmin}.enc.json`);
+    if (!vaultBuf) {
+      return {
+        ...cfg,
+        certMeta: { configured: false },
+      };
+    }
+    return cfg;
+  };
+
+  // 1. Prioriza tabela dedicada public.nfse_configs no PostgreSQL/Supabase (estritamente por admin_id)
   try {
     const { data, error } = await supabaseAdmin
       .from('nfse_configs')
       .select('config')
-      .eq('admin_id', adminId)
+      .eq('admin_id', cleanAdminId)
       .maybeSingle();
 
     if (!error && data?.config && Object.keys(data.config).length > 0) {
-      return mergeFiscalConfigWithDefaults(data.config);
+      return ensureOwnCertVault(mergeFiscalConfigWithDefaults(data.config));
     }
 
-    // Se a tabela existe mas ainda está vazia, migra automaticamente do storage privado
+    // Se a tabela existe mas ainda está vazia, migra automaticamente do storage privado do próprio admin
     if (!error) {
       const buf = await readPrivateBuffer(supabaseAdmin, `config/${safeAdmin}.json`);
       if (buf) {
-        const migrated = mergeFiscalConfigWithDefaults(JSON.parse(buf.toString('utf-8')));
+        const migrated = await ensureOwnCertVault(mergeFiscalConfigWithDefaults(JSON.parse(buf.toString('utf-8'))));
         await supabaseAdmin
           .from('nfse_configs')
           .upsert(
-            { admin_id: adminId, config: migrated, updated_at: new Date().toISOString() },
+            { admin_id: cleanAdminId, config: migrated, updated_at: new Date().toISOString() },
             { onConflict: 'admin_id' }
           );
         return migrated;
@@ -1131,11 +1147,11 @@ async function loadFiscalConfig(
     }
   }
 
-  // 2. Fallback transparente para storage privado enquanto o SQL não foi executado
+  // 2. Fallback transparente para storage privado do próprio admin enquanto o SQL não foi executado
   const buf = await readPrivateBuffer(supabaseAdmin, `config/${safeAdmin}.json`);
   if (!buf) return defaults;
   try {
-    return mergeFiscalConfigWithDefaults(JSON.parse(buf.toString('utf-8')));
+    return ensureOwnCertVault(mergeFiscalConfigWithDefaults(JSON.parse(buf.toString('utf-8'))));
   } catch {
     return defaults;
   }
@@ -1146,15 +1162,19 @@ async function saveFiscalConfig(
   adminId: string,
   config: NfseFiscalConfig
 ): Promise<void> {
-  const safeAdmin = sanitizeIdSegment(adminId);
+  const cleanAdminId = String(adminId || '').trim();
+  if (!cleanAdminId) {
+    throw new Error('Administrador não identificado para salvar configuração fiscal.');
+  }
+  const safeAdmin = sanitizeIdSegment(cleanAdminId);
 
-  // Grava na tabela dedicada public.nfse_configs (se já criada)
+  // Grava na tabela dedicada public.nfse_configs (estritamente por admin_id)
   try {
     const { error } = await supabaseAdmin
       .from('nfse_configs')
       .upsert(
         {
-          admin_id: adminId,
+          admin_id: cleanAdminId,
           config,
           updated_at: new Date().toISOString(),
         },
@@ -1165,7 +1185,7 @@ async function saveFiscalConfig(
     }
   } catch {}
 
-  // Mantém espelho no storage privado como redundância
+  // Mantém espelho no storage privado do próprio admin como redundância
   const payload = Buffer.from(JSON.stringify(config, null, 2), 'utf-8');
   await savePrivateBuffer(supabaseAdmin, `config/${safeAdmin}.json`, payload, 'application/json');
 }
@@ -1176,7 +1196,11 @@ async function saveEncryptedCertVault(
   pfxBase64: string,
   password: string
 ): Promise<void> {
-  const safeAdmin = sanitizeIdSegment(adminId);
+  const cleanAdminId = String(adminId || '').trim();
+  if (!cleanAdminId) {
+    throw new Error('Administrador não identificado para salvar certificado digital.');
+  }
+  const safeAdmin = sanitizeIdSegment(cleanAdminId);
   const envelope = encryptVault({ pfxBase64, password });
   await savePrivateBuffer(
     supabaseAdmin,
@@ -1190,7 +1214,11 @@ async function loadDecryptedCertVault(
   supabaseAdmin: SupabaseClient,
   adminId: string
 ): Promise<DecryptedCertVault | null> {
-  const safeAdmin = sanitizeIdSegment(adminId);
+  const cleanAdminId = String(adminId || '').trim();
+  if (!cleanAdminId) {
+    throw new Error('Administrador não identificado para carregar certificado digital.');
+  }
+  const safeAdmin = sanitizeIdSegment(cleanAdminId);
   const buf = await readPrivateBuffer(supabaseAdmin, `vault/${safeAdmin}.enc.json`);
   if (!buf) return null;
   try {
@@ -1932,7 +1960,11 @@ export function buildSignedDpsXml(
   const { config, numeroDps, serieDps, valor, dataCompetencia, descricaoServico, useNt009Layout = true, tomador } = params;
 
   const tpAmb = config.environment === 'producao' ? '1' : '2';
-  const cLocEmi = onlyDigits(config.codigoMunicipioIbge).padStart(7, '0').slice(0, 7) || '5002704';
+  const rawIbge = onlyDigits(config.codigoMunicipioIbge);
+  if (rawIbge.length !== 7) {
+    throw new Error('Código IBGE do município (7 dígitos) não configurado nas configurações fiscais desta conta.');
+  }
+  const cLocEmi = rawIbge;
   const cnpjPrest = onlyDigits(config.cnpj).padStart(14, '0').slice(0, 14);
   if (cnpjPrest.length !== 14) {
     throw new Error('CNPJ do prestador inválido nas configurações fiscais.');
@@ -1949,10 +1981,14 @@ export function buildSignedDpsXml(
     ? dataCompetencia
     : formatCampoGrandeDateToday();
 
-  const cTribNac = onlyDigits(config.codigoTributacaoNacional).padStart(6, '0').slice(0, 6) || '071002';
+  const rawTribNac = onlyDigits(config.codigoTributacaoNacional);
+  if (rawTribNac.length !== 6) {
+    throw new Error('Código de Tributação Nacional (cTribNac, 6 dígitos) não configurado nas configurações fiscais desta conta.');
+  }
+  const cTribNac = rawTribNac;
   const cNbs = onlyDigits(config.nbs).slice(0, 9);
   const imClean = onlyDigits(config.inscricaoMunicipal);
-  const descClean = (descricaoServico || config.descricaoPadrao || 'Limpeza e manutenção de piscinas')
+  const descClean = (descricaoServico || config.descricaoPadrao || 'Prestação de serviços')
     .trim()
     .slice(0, 1800);
   const valorStr = Number(valor).toFixed(2);
@@ -2888,11 +2924,14 @@ async function dispatchPdfViaWhatsApp(params: {
   const fullNumber = cleanDigits.startsWith('55') ? cleanDigits : `55${cleanDigits}`;
 
   if (provider === 'astracalls') {
-    const astracallsUrl = String(waSettings.astracallsUrl || 'https://calls.rspiscinas.app.br')
+    const astracallsUrl = String(waSettings.astracallsUrl || '')
       .trim()
       .replace(/\/$/, '');
-    const apiKey = waSettings.astracallsApiKey || 'rs_piscinas_segredo_2026';
-    const sessionId = waSettings.astracallsSessionId || '757dd05190fdb99d166f4e1651fb4963';
+    const apiKey = String(waSettings.astracallsApiKey || '').trim();
+    const sessionId = String(waSettings.astracallsSessionId || '').trim();
+    if (!astracallsUrl || !apiKey || !sessionId) {
+      throw new Error('Configure a URL, chave API e sessão do AstraCalls nas Configurações antes de enviar PDFs pelo WhatsApp.');
+    }
     const targetNumber = formatAstraNumber(phone);
 
     const endpoint = `${astracallsUrl}/api/sessions/${sessionId}/messages/document`;
@@ -3049,26 +3088,32 @@ export function registerNfseRoutes(app: Express, supabaseAdmin: SupabaseClient):
         return res.status(400).json({ error: 'Informe um CNPJ válido com 14 dígitos.' });
       }
 
+      const razaoSocial = String(body.razaoSocial ?? current.razaoSocial).trim().slice(0, 120);
+      if (!razaoSocial) {
+        return res.status(400).json({ error: 'Informe a Razão Social da sua empresa.' });
+      }
+
+      const codigoMunicipioIbge = onlyDigits(body.codigoMunicipioIbge ?? current.codigoMunicipioIbge).slice(0, 7);
+      if (codigoMunicipioIbge.length !== 7) {
+        return res.status(400).json({ error: 'Informe um Código IBGE de município válido com 7 dígitos.' });
+      }
+
       const updated: NfseFiscalConfig = {
         ...current,
         environment,
         cnpj,
-        razaoSocial: String(body.razaoSocial ?? current.razaoSocial).trim().slice(0, 120) || 'RS Piscinas',
+        razaoSocial,
         inscricaoMunicipal: onlyDigits(body.inscricaoMunicipal ?? current.inscricaoMunicipal).slice(0, 20),
-        codigoMunicipioIbge:
-          onlyDigits(body.codigoMunicipioIbge ?? current.codigoMunicipioIbge).slice(0, 7) || '5002704',
-        municipioNome: String(body.municipioNome ?? current.municipioNome).trim().slice(0, 80) || 'Campo Grande - MS',
-        cnae: String(body.cnae ?? current.cnae).trim().slice(0, 20) || '8129-0/00',
-        codigoTributacaoNacional:
-          onlyDigits(body.codigoTributacaoNacional ?? current.codigoTributacaoNacional).slice(0, 6) || '071002',
-        nbs: String(body.nbs ?? current.nbs).trim().slice(0, 16) || '1.1803.29.00',
+        codigoMunicipioIbge,
+        municipioNome: String(body.municipioNome ?? current.municipioNome).trim().slice(0, 80),
+        cnae: String(body.cnae ?? current.cnae).trim().slice(0, 20),
+        codigoTributacaoNacional: onlyDigits(body.codigoTributacaoNacional ?? current.codigoTributacaoNacional).slice(0, 6),
+        nbs: String(body.nbs ?? current.nbs).trim().slice(0, 16),
         regimeTributario: 'simples_nacional',
-        anexoSimples: String(body.anexoSimples ?? current.anexoSimples).trim().slice(0, 10) || 'IV',
+        anexoSimples: String(body.anexoSimples ?? current.anexoSimples).trim().slice(0, 10),
         retencaoIss: Boolean(body.retencaoIss ?? false),
         aliquotaSimplesAprox: Math.max(0, Math.min(35, Number(body.aliquotaSimplesAprox ?? current.aliquotaSimplesAprox) || 0)),
-        descricaoPadrao:
-          String(body.descricaoPadrao ?? current.descricaoPadrao).trim().slice(0, 400) ||
-          'Limpeza e manutenção de piscinas',
+        descricaoPadrao: String(body.descricaoPadrao ?? current.descricaoPadrao).trim().slice(0, 400),
         serieDpsHomologacao:
           onlyDigits(body.serieDpsHomologacao ?? current.serieDpsHomologacao).padStart(5, '0').slice(-5) || '00001',
         proximoNumeroDpsHomologacao: Math.max(

@@ -15,12 +15,28 @@ export default defineConfig(({mode}) => {
     ''
   ).trim();
 
+  const resolvedSupabaseUrl = (
+    env.VITE_SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    ''
+  ).trim();
+  const resolvedSupabaseAnonKey = (
+    env.VITE_SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+
   return {
     plugins: [react(), tailwindcss()],
     define: {
-      'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
       ...(resolvedMapsKey
         ? {'import.meta.env.VITE_GOOGLE_MAPS_API_KEY': JSON.stringify(resolvedMapsKey)}
+        : {}),
+      ...(resolvedSupabaseUrl
+        ? {'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(resolvedSupabaseUrl)}
+        : {}),
+      ...(resolvedSupabaseAnonKey
+        ? {'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify(resolvedSupabaseAnonKey)}
         : {}),
     },
     resolve: {

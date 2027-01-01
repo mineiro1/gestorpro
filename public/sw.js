@@ -1,5 +1,5 @@
-const CACHE_NAME = 'rs-piscinas-v9';
-const DATA_CACHE_NAME = 'rs-piscinas-data-v9';
+const CACHE_NAME = 'rs-piscinas-v11';
+const DATA_CACHE_NAME = 'rs-piscinas-data-v11';
 const SYNC_STORE_NAME = 'sync-queue';
 const DB_NAME = 'gestao-pro-sync-db';
 
@@ -8,6 +8,7 @@ const ASSETS_TO_CACHE = [
   '/index.html',
   '/manifest.json',
   '/logo.png',
+  '/rs-piscinas-logo.png',
   '/notificacao.mp3',
   '/chat_notification.mp3'
 ];
@@ -78,10 +79,26 @@ async function processQueue() {
   }
 }
 
+async function notifyClientsToSyncVisits() {
+  try {
+    const clientList = await self.clients.matchAll({
+      type: 'window',
+      includeUncontrolled: true
+    });
+    for (const client of clientList) {
+      client.postMessage({ type: 'TRIGGER_OFFLINE_SYNC' });
+    }
+  } catch (err) {
+    console.warn('[SW v10] Falha ao notificar janelas para sincronização:', err);
+  }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(ASSETS_TO_CACHE);
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await Promise.allSettled(
+        ASSETS_TO_CACHE.map((asset) => cache.add(asset))
+      );
     })
   );
   self.skipWaiting();
@@ -93,7 +110,7 @@ self.addEventListener('activate', (event) => {
       return Promise.all(
         cacheNames.map((cacheName) => {
           if (cacheName !== CACHE_NAME && cacheName !== DATA_CACHE_NAME) {
-            console.log('[SW v7] Expurgando cache legado:', cacheName);
+            console.log('[SW v10] Expurgando cache legado:', cacheName);
             return caches.delete(cacheName);
           }
         })
@@ -103,10 +120,23 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
+// Background Sync API: dispara sincronização da fila IndexedDB assim que o sinal retornar
+self.addEventListener('sync', (event) => {
+  if (event.tag === 'rs-sync-visits') {
+    event.waitUntil(
+      Promise.allSettled([
+        processQueue(),
+        notifyClientsToSyncVisits()
+      ])
+    );
+  }
+});
+
 // Process messages from clients
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SYNC_ONLINE') {
     processQueue();
+    notifyClientsToSyncVisits();
   } else if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
   } else if (event.data && event.data.type === 'CLEAR_CACHE') {
@@ -224,9 +254,31 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 4. Arquivos estáticos (JS, CSS, Imagens) -> Stale-While-Revalidate (apenas GET)
+  // 4. Arquivos estáticos (JS, CSS, Imagens)
   if (event.request.method !== 'GET') return;
 
+  const isHashedImmutableAsset = /\/assets\/.+-[A-Za-z0-9_-]{6,}\.(js|css|woff2?|svg|png|jpe?g|webp)$/i.test(url);
+
+  // Bundles com hash no nome (/assets/...) são imutáveis: Cache-First evita baixar de novo a cada abertura
+  if (isHashedImmutableAsset) {
+    event.respondWith(
+      caches.match(event.request).then((cachedResponse) => {
+        if (cachedResponse) return cachedResponse;
+        return fetch(event.request).then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const responseToCache = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(event.request, responseToCache);
+            });
+          }
+          return networkResponse;
+        });
+      })
+    );
+    return;
+  }
+
+  // Demais arquivos estáticos sem hash -> Stale-While-Revalidate (respeitando cache HTTP do navegador)
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       const fetchPromise = fetch(event.request).then((networkResponse) => {
@@ -246,7 +298,7 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-console.log('SW Updated to v9');
+console.log('SW Updated to v11');
 
 // Web Push event handling (wakes up browser and displays system notification when screen is locked)
 self.addEventListener('push', function(event) {

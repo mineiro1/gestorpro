@@ -16,9 +16,15 @@ import android.content.pm.ServiceInfo;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
@@ -38,14 +44,12 @@ import java.util.Locale;
 import java.util.TimeZone;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
 
 /**
- * Serviço nativo Android (Foreground Service + START_STICKY + stopWithTask="false")
- * que mantém a captura de GPS e o envio HTTP contínuos mesmo quando o aplicativo
- * está em segundo plano, com a tela desligada ou removido da lista de apps recentes.
+ * Serviço nativo Android (Foreground Service + START_STICKY + stopWithTask="false" +
+ * Watchdog resistente ao Doze Mode via AlarmManager.setAndAllowWhileIdle)
+ * que mantém a captura de GPS e o envio HTTP contínuos 24/7 mesmo quando o aplicativo
+ * está fechado, removido dos apps recentes, com a tela desligada ou após reiniciar o aparelho.
  */
 public class PersistentLocationService extends Service {
     private static final String TAG = "RSPiscinasGeoService";
@@ -62,30 +66,43 @@ public class PersistentLocationService extends Service {
     public static final String KEY_NOTIF_TITLE = "notification_title";
     public static final String KEY_NOTIF_TEXT = "notification_text";
     public static final String KEY_PENDING_QUEUE = "pending_trail_json";
+    public static final String KEY_LAST_SUCCESS_AT = "last_success_at";
+    public static final String KEY_LAST_ERROR = "last_error";
 
     public static final String ACTION_START = "br.com.gestorpro.app.ACTION_START_TRACKING";
     public static final String ACTION_UPDATE_CONTEXT = "br.com.gestorpro.app.ACTION_UPDATE_CONTEXT";
+    public static final String ACTION_WATCHDOG_PING = "br.com.gestorpro.app.ACTION_WATCHDOG_PING";
+    public static final String ACTION_SYNC_NOW = "br.com.gestorpro.app.ACTION_SYNC_NOW";
     public static final String ACTION_STOP = "br.com.gestorpro.app.ACTION_STOP_TRACKING";
 
     private static final String CHANNEL_ID = "rs_piscinas_active_channel";
     private static final int NOTIFICATION_ID = 7401;
+    private static final int RESTART_ALARM_REQUEST_CODE = 7402;
+    private static final int WATCHDOG_ALARM_REQUEST_CODE = 7403;
 
+    // Intervalos otimizados para rastreamento contínuo com app fechado:
+    // - Em deslocamento: envia a cada >= 8s
+    // - Parado / tela apagada: watchdog Doze-proof acorda a cada 60s e coleta fix novo
     private static final long MOVING_MIN_INTERVAL_MS = 8_000L;
     private static final long STATIONARY_HEARTBEAT_MS = 45_000L;
-    private static final float SIGNIFICANT_DISPLACEMENT_METERS = 15.0f;
-    private static final float MAX_ACCEPTABLE_ACCURACY_METERS = 85.0f;
-    private static final int MAX_PENDING_POINTS = 60;
+    private static final long WATCHDOG_INTERVAL_MS = 60_000L;
+    private static final long FRESH_FIX_MAX_AGE_MS = 35_000L;
+    private static final float SIGNIFICANT_DISPLACEMENT_METERS = 12.0f;
+    private static final float MAX_ACCEPTABLE_ACCURACY_METERS = 100.0f;
+    private static final int MAX_PENDING_POINTS = 120;
 
     private static volatile boolean sIsRunning = false;
 
     private LocationManager locationManager;
     private LocationListener locationListener;
+    private ConnectivityManager connectivityManager;
+    private ConnectivityManager.NetworkCallback networkCallback;
     private ExecutorService httpExecutor;
-    private ScheduledExecutorService heartbeatScheduler;
-    private ScheduledFuture<?> heartbeatFuture;
+    private Handler mainHandler;
 
     private volatile Location lastAcceptedLocation = null;
     private volatile Location lastTransmittedLocation = null;
+    private volatile long lastAcceptedElapsedMs = 0L;
     private volatile long lastTransmitElapsedMs = 0L;
     private volatile String lastSentStatus = null;
 
@@ -97,9 +114,11 @@ public class PersistentLocationService extends Service {
     public void onCreate() {
         super.onCreate();
         locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+        connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
         httpExecutor = Executors.newSingleThreadExecutor();
-        heartbeatScheduler = Executors.newSingleThreadScheduledExecutor();
+        mainHandler = new Handler(Looper.getMainLooper());
         createNotificationChannel();
+        registerNetworkCallback();
     }
 
     @Override
@@ -107,6 +126,7 @@ public class PersistentLocationService extends Service {
         String action = intent != null ? intent.getAction() : null;
 
         if (ACTION_STOP.equals(action)) {
+            cancelAlarms();
             stopTrackingAndSelf();
             return START_NOT_STICKY;
         }
@@ -116,6 +136,7 @@ public class PersistentLocationService extends Service {
         String userId = prefs.getString(KEY_USER_ID, "");
 
         if (!isActive || userId == null || userId.trim().isEmpty()) {
+            cancelAlarms();
             stopTrackingAndSelf();
             return START_NOT_STICKY;
         }
@@ -123,16 +144,36 @@ public class PersistentLocationService extends Service {
         startForegroundCompat(buildNotification(prefs));
         sIsRunning = true;
 
+        // Sempre re-agenda o watchdog resistente ao Doze Mode
+        scheduleNextWatchdogAlarm();
+
         if (ACTION_UPDATE_CONTEXT.equals(action)) {
             if (lastAcceptedLocation != null) {
+                scheduleTransmission(lastAcceptedLocation, true);
+            } else {
+                requestFreshSingleFixAndTransmit(true);
+            }
+            return START_STICKY;
+        }
+
+        if (ACTION_WATCHDOG_PING.equals(action) || ACTION_SYNC_NOW.equals(action)) {
+            if (locationListener == null) {
+                startLocationUpdates();
+            }
+            boolean forceSend = ACTION_SYNC_NOW.equals(action)
+                    || (SystemClock.elapsedRealtime() - lastTransmitElapsedMs >= STATIONARY_HEARTBEAT_MS - 3_000L);
+            long fixAgeMs = SystemClock.elapsedRealtime() - lastAcceptedElapsedMs;
+            if (lastAcceptedLocation == null || fixAgeMs > FRESH_FIX_MAX_AGE_MS || ACTION_SYNC_NOW.equals(action)) {
+                requestFreshSingleFixAndTransmit(forceSend);
+            } else if (forceSend) {
                 scheduleTransmission(lastAcceptedLocation, true);
             }
             return START_STICKY;
         }
 
         startLocationUpdates();
-        startHeartbeatLoop();
         seedLastKnownLocation();
+        requestFreshSingleFixAndTransmit(true);
 
         return START_STICKY;
     }
@@ -143,6 +184,7 @@ public class PersistentLocationService extends Service {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         if (prefs.getBoolean(KEY_ACTIVE, false)) {
             scheduleRestartAlarm();
+            scheduleNextWatchdogAlarm();
         }
     }
 
@@ -150,10 +192,7 @@ public class PersistentLocationService extends Service {
     public void onDestroy() {
         sIsRunning = false;
         stopLocationUpdates();
-        if (heartbeatScheduler != null) {
-            heartbeatScheduler.shutdownNow();
-            heartbeatScheduler = null;
-        }
+        unregisterNetworkCallback();
         if (httpExecutor != null) {
             httpExecutor.shutdownNow();
             httpExecutor = null;
@@ -162,6 +201,7 @@ public class PersistentLocationService extends Service {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         if (prefs.getBoolean(KEY_ACTIVE, false)) {
             scheduleRestartAlarm();
+            scheduleNextWatchdogAlarm();
         }
         super.onDestroy();
     }
@@ -174,6 +214,7 @@ public class PersistentLocationService extends Service {
     private void stopTrackingAndSelf() {
         sIsRunning = false;
         stopLocationUpdates();
+        unregisterNetworkCallback();
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE);
@@ -185,28 +226,128 @@ public class PersistentLocationService extends Service {
         stopSelf();
     }
 
-    private void scheduleRestartAlarm() {
-        try {
-            Intent restartIntent = new Intent(getApplicationContext(), TrackingBootReceiver.class);
-            restartIntent.setAction(getPackageName() + ".ACTION_RESTART_TRACKING");
-            int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+    private PendingIntent buildWatchdogPendingIntent() {
+        Intent watchdogIntent = new Intent(getApplicationContext(), TrackingBootReceiver.class);
+        watchdogIntent.setAction(getPackageName() + ".ACTION_WATCHDOG_PING");
+        int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        return PendingIntent.getBroadcast(
+                getApplicationContext(),
+                WATCHDOG_ALARM_REQUEST_CODE,
+                watchdogIntent,
+                pendingFlags
+        );
+    }
+
+    private PendingIntent buildRestartPendingIntent() {
+        Intent restartIntent = new Intent(getApplicationContext(), TrackingBootReceiver.class);
+        restartIntent.setAction(getPackageName() + ".ACTION_RESTART_TRACKING");
+        int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        return PendingIntent.getBroadcast(
+                getApplicationContext(),
+                RESTART_ALARM_REQUEST_CODE,
+                restartIntent,
+                pendingFlags
+        );
+    }
+
+    private void scheduleAllowWhileIdle(AlarmManager alarmManager, long triggerAtMs, PendingIntent pendingIntent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (alarmManager.canScheduleExactAlarms()) {
+                alarmManager.setExactAndAllowWhileIdle(
+                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                        triggerAtMs,
+                        pendingIntent
+                );
+            } else {
+                alarmManager.setAndAllowWhileIdle(
+                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                        triggerAtMs,
+                        pendingIntent
+                );
             }
-            PendingIntent pendingIntent = PendingIntent.getBroadcast(
-                    getApplicationContext(),
-                    7402,
-                    restartIntent,
-                    pendingFlags
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAtMs,
+                    pendingIntent
             );
+        } else {
+            alarmManager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtMs, pendingIntent);
+        }
+    }
+
+    private void scheduleNextWatchdogAlarm() {
+        try {
             AlarmManager alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
             if (alarmManager != null) {
-                long triggerAt = SystemClock.elapsedRealtime() + 2_000L;
-                alarmManager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pendingIntent);
+                long triggerAt = SystemClock.elapsedRealtime() + WATCHDOG_INTERVAL_MS;
+                scheduleAllowWhileIdle(alarmManager, triggerAt, buildWatchdogPendingIntent());
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Falha ao agendar watchdog Doze-proof: " + e.getMessage());
+        }
+    }
+
+    private void scheduleRestartAlarm() {
+        try {
+            AlarmManager alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+            if (alarmManager != null) {
+                long triggerAt = SystemClock.elapsedRealtime() + 2_500L;
+                scheduleAllowWhileIdle(alarmManager, triggerAt, buildRestartPendingIntent());
             }
         } catch (Exception e) {
             Log.w(TAG, "Falha ao agendar reinício do serviço: " + e.getMessage());
         }
+    }
+
+    private void cancelAlarms() {
+        try {
+            AlarmManager alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+            if (alarmManager != null) {
+                alarmManager.cancel(buildWatchdogPendingIntent());
+                alarmManager.cancel(buildRestartPendingIntent());
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void registerNetworkCallback() {
+        if (connectivityManager == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
+        try {
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                    if (!prefs.getBoolean(KEY_ACTIVE, false)) return;
+                    JSONArray pending = readPendingQueue(prefs);
+                    if (pending.length() > 0 && lastAcceptedLocation != null) {
+                        scheduleTransmission(lastAcceptedLocation, true);
+                    }
+                }
+            };
+            NetworkRequest req = new NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build();
+            connectivityManager.registerNetworkCallback(req, networkCallback);
+        } catch (Exception e) {
+            Log.w(TAG, "Aviso ao registrar NetworkCallback: " + e.getMessage());
+        }
+    }
+
+    private void unregisterNetworkCallback() {
+        if (connectivityManager != null && networkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            try {
+                connectivityManager.unregisterNetworkCallback(networkCallback);
+            } catch (Exception ignored) {
+            }
+        }
+        networkCallback = null;
     }
 
     private void createNotificationChannel() {
@@ -230,9 +371,9 @@ public class PersistentLocationService extends Service {
 
     private Notification buildNotification(SharedPreferences prefs) {
         String title = prefs.getString(KEY_NOTIF_TITLE, "RS Piscinas");
-        String text = prefs.getString(KEY_NOTIF_TEXT, "Ativo");
+        String text = prefs.getString(KEY_NOTIF_TEXT, "Ativo em segundo plano");
         if (title == null || title.trim().isEmpty()) title = "RS Piscinas";
-        if (text == null || text.trim().isEmpty()) text = "Ativo";
+        if (text == null || text.trim().isEmpty()) text = "Ativo em segundo plano";
 
         Intent launchIntent = getPackageManager().getLaunchIntentForPackage(getPackageName());
         if (launchIntent != null) {
@@ -317,6 +458,13 @@ public class PersistentLocationService extends Service {
 
             @Override
             public void onProviderEnabled(String provider) {
+                // Se o colaborador religar o GPS, reconecta os listeners automaticamente
+                if (mainHandler != null) {
+                    mainHandler.post(() -> {
+                        startLocationUpdates();
+                        requestFreshSingleFixAndTransmit(true);
+                    });
+                }
             }
 
             @Override
@@ -330,7 +478,7 @@ public class PersistentLocationService extends Service {
                 locationManager.requestLocationUpdates(
                         LocationManager.FUSED_PROVIDER,
                         8_000L,
-                        10.0f,
+                        5.0f,
                         locationListener,
                         Looper.getMainLooper()
                 );
@@ -344,7 +492,7 @@ public class PersistentLocationService extends Service {
                 locationManager.requestLocationUpdates(
                         LocationManager.GPS_PROVIDER,
                         8_000L,
-                        10.0f,
+                        5.0f,
                         locationListener,
                         Looper.getMainLooper()
                 );
@@ -357,14 +505,28 @@ public class PersistentLocationService extends Service {
             if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                 locationManager.requestLocationUpdates(
                         LocationManager.NETWORK_PROVIDER,
-                        20_000L,
-                        25.0f,
+                        15_000L,
+                        15.0f,
                         locationListener,
                         Looper.getMainLooper()
                 );
             }
         } catch (Exception e) {
             Log.w(TAG, "NETWORK_PROVIDER indisponível: " + e.getMessage());
+        }
+
+        // Listener passivo: aproveita fixes de outros apps (Waze/Maps) sem gasto extra de bateria
+        try {
+            if (locationManager.isProviderEnabled(LocationManager.PASSIVE_PROVIDER)) {
+                locationManager.requestLocationUpdates(
+                        LocationManager.PASSIVE_PROVIDER,
+                        15_000L,
+                        15.0f,
+                        locationListener,
+                        Looper.getMainLooper()
+                );
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -378,65 +540,177 @@ public class PersistentLocationService extends Service {
         locationListener = null;
     }
 
-    private void seedLastKnownLocation() {
-        if (locationManager == null || !hasLocationPermission()) return;
-        try {
-            Location best = null;
-            String[] providers = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-                    ? new String[]{LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}
-                    : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER};
+    private Location getBestLastKnownLocation() {
+        if (locationManager == null || !hasLocationPermission()) return null;
+        Location best = null;
+        String[] providers = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                ? new String[]{LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}
+                : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER};
 
-            for (String p : providers) {
-                try {
-                    Location candidate = locationManager.getLastKnownLocation(p);
-                    if (candidate != null) {
-                        if (best == null || candidate.getTime() > best.getTime()) {
-                            best = candidate;
-                        }
+        for (String p : providers) {
+            try {
+                Location candidate = locationManager.getLastKnownLocation(p);
+                if (candidate != null) {
+                    if (best == null || candidate.getTime() > best.getTime()) {
+                        best = candidate;
                     }
-                } catch (Exception ignored) {
                 }
+            } catch (Exception ignored) {
             }
-            if (best != null) {
-                lastAcceptedLocation = best;
-                scheduleTransmission(best, true);
-            }
-        } catch (Exception ignored) {
+        }
+        return best;
+    }
+
+    private void seedLastKnownLocation() {
+        Location best = getBestLastKnownLocation();
+        if (best != null) {
+            lastAcceptedLocation = best;
+            lastAcceptedElapsedMs = SystemClock.elapsedRealtime();
+            scheduleTransmission(best, true);
         }
     }
 
-    private void startHeartbeatLoop() {
-        if (heartbeatFuture != null && !heartbeatFuture.isCancelled()) {
-            heartbeatFuture.cancel(false);
-        }
-        if (heartbeatScheduler == null || heartbeatScheduler.isShutdown()) {
-            heartbeatScheduler = Executors.newSingleThreadScheduledExecutor();
-        }
-        heartbeatFuture = heartbeatScheduler.scheduleWithFixedDelay(() -> {
-            try {
-                SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-                if (!prefs.getBoolean(KEY_ACTIVE, false)) return;
+    /**
+     * Solicita um fix ativo do GPS/Fused/Network durante o despertar do Watchdog (Doze-proof).
+     * Se não obtiver resposta em 12s, envia o melhor último ponto conhecido para garantir continuidade.
+     */
+    @SuppressWarnings("deprecation")
+    private void requestFreshSingleFixAndTransmit(final boolean forceSend) {
+        if (locationManager == null || !hasLocationPermission()) return;
 
-                Location loc = lastAcceptedLocation;
-                if (loc == null && locationManager != null && hasLocationPermission()) {
-                    try {
-                        loc = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER);
-                        if (loc == null) {
-                            loc = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
-                        }
-                    } catch (Exception ignored) {
-                    }
+        final PowerManager.WakeLock fixLock;
+        PowerManager.WakeLock tempLock = null;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                tempLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RSPiscinas::WatchdogFix");
+                tempLock.acquire(18_000L);
+            }
+        } catch (Exception ignored) {
+        }
+        fixLock = tempLock;
+
+        String chosenProvider = null;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    && locationManager.isProviderEnabled(LocationManager.FUSED_PROVIDER)) {
+                chosenProvider = LocationManager.FUSED_PROVIDER;
+            } else if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                chosenProvider = LocationManager.GPS_PROVIDER;
+            } else if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                chosenProvider = LocationManager.NETWORK_PROVIDER;
+            }
+        } catch (Exception ignored) {
+        }
+
+        if (chosenProvider == null) {
+            Location fallback = lastAcceptedLocation != null ? lastAcceptedLocation : getBestLastKnownLocation();
+            if (fallback != null && forceSend) {
+                scheduleTransmission(fallback, true);
+            }
+            releaseWakeLockQuietly(fixLock);
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            final CancellationSignal cancelSignal = new CancellationSignal();
+            final Runnable timeoutFallback = () -> {
+                try {
+                    cancelSignal.cancel();
+                } catch (Exception ignored) {
                 }
-                if (loc != null) {
-                    long elapsedSinceSend = SystemClock.elapsedRealtime() - lastTransmitElapsedMs;
-                    if (elapsedSinceSend >= STATIONARY_HEARTBEAT_MS - 2_000L) {
-                        scheduleTransmission(loc, true);
-                    }
+                Location fallback = lastAcceptedLocation != null ? lastAcceptedLocation : getBestLastKnownLocation();
+                if (fallback != null && forceSend) {
+                    scheduleTransmission(fallback, true);
+                }
+                releaseWakeLockQuietly(fixLock);
+            };
+            if (mainHandler != null) {
+                mainHandler.postDelayed(timeoutFallback, 12_000L);
+            }
+            try {
+                locationManager.getCurrentLocation(
+                        chosenProvider,
+                        cancelSignal,
+                        getMainExecutor(),
+                        (Location fresh) -> {
+                            if (mainHandler != null) {
+                                mainHandler.removeCallbacks(timeoutFallback);
+                            }
+                            if (fresh != null) {
+                                lastAcceptedLocation = fresh;
+                                lastAcceptedElapsedMs = SystemClock.elapsedRealtime();
+                                scheduleTransmission(fresh, forceSend);
+                            } else {
+                                Location fallback = lastAcceptedLocation != null
+                                        ? lastAcceptedLocation
+                                        : getBestLastKnownLocation();
+                                if (fallback != null && forceSend) {
+                                    scheduleTransmission(fallback, true);
+                                }
+                            }
+                            releaseWakeLockQuietly(fixLock);
+                        }
+                );
+            } catch (Exception e) {
+                if (mainHandler != null) {
+                    mainHandler.removeCallbacks(timeoutFallback);
+                }
+                Location fallback = lastAcceptedLocation != null ? lastAcceptedLocation : getBestLastKnownLocation();
+                if (fallback != null && forceSend) {
+                    scheduleTransmission(fallback, true);
+                }
+                releaseWakeLockQuietly(fixLock);
+            }
+        } else {
+            try {
+                locationManager.requestSingleUpdate(
+                        chosenProvider,
+                        new LocationListener() {
+                            @Override
+                            public void onLocationChanged(Location fresh) {
+                                if (fresh != null) {
+                                    lastAcceptedLocation = fresh;
+                                    lastAcceptedElapsedMs = SystemClock.elapsedRealtime();
+                                    scheduleTransmission(fresh, forceSend);
+                                }
+                                releaseWakeLockQuietly(fixLock);
+                            }
+
+                            @Override
+                            public void onStatusChanged(String provider, int status, Bundle extras) {
+                            }
+
+                            @Override
+                            public void onProviderEnabled(String provider) {
+                            }
+
+                            @Override
+                            public void onProviderDisabled(String provider) {
+                            }
+                        },
+                        Looper.getMainLooper()
+                );
+                if (mainHandler != null) {
+                    mainHandler.postDelayed(() -> releaseWakeLockQuietly(fixLock), 12_000L);
                 }
             } catch (Exception e) {
-                Log.w(TAG, "Erro no heartbeat nativo: " + e.getMessage());
+                Location fallback = lastAcceptedLocation != null ? lastAcceptedLocation : getBestLastKnownLocation();
+                if (fallback != null && forceSend) {
+                    scheduleTransmission(fallback, true);
+                }
+                releaseWakeLockQuietly(fixLock);
             }
-        }, 45, 45, TimeUnit.SECONDS);
+        }
+    }
+
+    private void releaseWakeLockQuietly(PowerManager.WakeLock lock) {
+        if (lock != null && lock.isHeld()) {
+            try {
+                lock.release();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private void handleIncomingLocation(Location location) {
@@ -444,12 +718,14 @@ public class PersistentLocationService extends Service {
             return;
         }
         lastAcceptedLocation = location;
+        lastAcceptedElapsedMs = SystemClock.elapsedRealtime();
         scheduleTransmission(location, false);
     }
 
     private void scheduleTransmission(Location location, boolean force) {
-        if (httpExecutor == null || httpExecutor.isShutdown()) return;
-
+        if (httpExecutor == null || httpExecutor.isShutdown()) {
+            httpExecutor = Executors.newSingleThreadExecutor();
+        }
         final Location snapshot = new Location(location);
         httpExecutor.execute(() -> transmitLocationSync(snapshot, force));
     }
@@ -501,7 +777,7 @@ public class PersistentLocationService extends Service {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             if (pm != null) {
                 wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RSPiscinas::TelemetrySend");
-                wakeLock.acquire(15_000L);
+                wakeLock.acquire(25_000L);
             }
 
             String nowIso = formatIsoNow();
@@ -544,37 +820,52 @@ public class PersistentLocationService extends Service {
                 payload.put("trailBatch", pendingQueue);
             }
 
-            boolean sentOk = postJson(endpoint, payload.toString());
+            boolean sentOk = postJsonWithRetry(endpoint, payload.toString());
             if (sentOk) {
                 lastTransmitElapsedMs = nowElapsed;
                 lastTransmittedLocation = location;
                 lastSentStatus = derivedStatus;
+                SharedPreferences.Editor ed = prefs.edit()
+                        .putString(KEY_LAST_SUCCESS_AT, nowIso)
+                        .remove(KEY_LAST_ERROR);
                 if (pendingQueue.length() > 0) {
-                    prefs.edit().remove(KEY_PENDING_QUEUE).apply();
+                    ed.remove(KEY_PENDING_QUEUE);
                 }
+                ed.apply();
             } else {
+                prefs.edit().putString(KEY_LAST_ERROR, "Falha HTTP ao enviar posição").apply();
                 enqueueOfflinePoint(prefs, pendingQueue, location, speedKmH, nowIso);
             }
         } catch (Exception e) {
             Log.w(TAG, "Erro ao transmitir telemetria nativa: " + e.getMessage());
+            prefs.edit().putString(KEY_LAST_ERROR, String.valueOf(e.getMessage())).apply();
         } finally {
-            if (wakeLock != null && wakeLock.isHeld()) {
-                try {
-                    wakeLock.release();
-                } catch (Exception ignored) {
-                }
-            }
+            releaseWakeLockQuietly(wakeLock);
         }
     }
 
-    private boolean postJson(String endpointUrl, String jsonBody) {
+    private boolean postJsonWithRetry(String endpointUrl, String jsonBody) {
+        if (postJson(endpointUrl, jsonBody)) {
+            return true;
+        }
+        // Uma retentativa rápida após 2s (cobre cold-start do servidor ou troca de torre 4G)
+        try {
+            Thread.sleep(2_000L);
+        } catch (InterruptedException ignored) {
+            return false;
+        }
+        return postJson(endpointUrl, jsonBody);
+    }
+
+    public static boolean postJson(String endpointUrl, String jsonBody) {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(endpointUrl);
             conn = (HttpURLConnection) url.openConnection();
+            conn.setInstanceFollowRedirects(true);
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(10_000);
-            conn.setReadTimeout(10_000);
+            conn.setConnectTimeout(20_000);
+            conn.setReadTimeout(20_000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
             conn.setRequestProperty("Accept", "application/json");
@@ -660,7 +951,7 @@ public class PersistentLocationService extends Service {
         return location.isFromMockProvider();
     }
 
-    private String formatIsoNow() {
+    public static String formatIsoNow() {
         SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
         sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
         return sdf.format(new Date());

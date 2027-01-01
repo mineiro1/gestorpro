@@ -2,17 +2,18 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { getApiUrl } from '../lib/apiConfig';
+import { getAuthHeaders } from '../lib/authFetch';
 import { sendAstraCallsMessage } from '../lib/whatsapp';
-import { confirmDialog } from '../lib/feedbackBus';
+import { confirmDialog, toast } from '../lib/feedbackBus';
 import { 
   Settings as SettingsIcon, Save, Image, Building, Smartphone, Server, Bell, 
   CheckCircle2, AlertCircle, Send, Volume2, PhoneCall, Copy, Check, Play, Pause, 
   Download, Trash2, Clock, Phone, Mic, ShieldCheck, Activity, RefreshCw, User, Headphones,
-  QrCode, ExternalLink, X
+  QrCode, ExternalLink, X, Eye, EyeOff
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { requestPushPermissions, sendTestPushNotification } from '../lib/pushNotifications';
-import { getPersistentBusinessData, savePersistentBusinessData, DEFAULT_PIX_KEY, DEFAULT_PIX_RECEIVER } from '../lib/persistentBusinessData';
+import { getPersistentBusinessData, savePersistentBusinessData } from '../lib/persistentBusinessData';
 import NfseSettingsCard from '../components/NfseSettingsCard';
 
 interface CallRecord {
@@ -35,19 +36,21 @@ export default function Settings() {
   const [isSmsGateway, setIsSmsGateway] = useState(false);
   const [useSmsForReports, setUseSmsForReports] = useState(false);
 
-  // PIX Company & Beneficiary state (Permanente e protegido contra apagamento)
-  const [pixKey, setPixKey] = useState(DEFAULT_PIX_KEY);
-  const [pixReceiverName, setPixReceiverName] = useState(DEFAULT_PIX_RECEIVER);
+  // PIX Company & Beneficiary state (isolado exclusivamente para o administrador logado)
+  const [pixKey, setPixKey] = useState('');
+  const [pixReceiverName, setPixReceiverName] = useState('');
   const [pixKeyType, setPixKeyType] = useState('cnpj');
   const [autoAppendPix, setAutoAppendPix] = useState(true);
 
   // WhatsApp Provider Selection ('astracalls' | 'evolution' | 'meta' | 'manual')
-  const [waProvider, setWaProvider] = useState<'astracalls' | 'evolution' | 'meta' | 'manual'>('astracalls');
+  const [waProvider, setWaProvider] = useState<'astracalls' | 'evolution' | 'meta' | 'manual'>('manual');
 
   // AstraCalls Live Integration
-  const [astracallsUrl, setAstracallsUrl] = useState('https://calls.rspiscinas.app.br');
-  const [astracallsApiKey, setAstracallsApiKey] = useState('rs_piscinas_segredo_2026');
-  const [astracallsSessionId, setAstracallsSessionId] = useState('757dd05190fdb99d166f4e1651fb4963');
+  const [astracallsUrl, setAstracallsUrl] = useState('');
+  const [astracallsApiKey, setAstracallsApiKey] = useState('');
+  const [showAstraApiKey, setShowAstraApiKey] = useState(false);
+  const [copiedAstraApiKey, setCopiedAstraApiKey] = useState(false);
+  const [astracallsSessionId, setAstracallsSessionId] = useState('');
   const [syncingAstraSession, setSyncingAstraSession] = useState(false);
   const [syncAstraMessage, setSyncAstraMessage] = useState<string | null>(null);
   const [wavoipDeviceId, setWavoipDeviceId] = useState('');
@@ -70,14 +73,14 @@ export default function Settings() {
   const [testResult, setTestResult] = useState<string | null>(null);
 
   // AstraCalls Live Integration & Call Recordings state
-  const [astracallsStatus, setAstracallsStatus] = useState<{ online: boolean; session?: any; checking: boolean }>({ online: false, checking: true });
+  const [astracallsStatus, setAstracallsStatus] = useState<{ online: boolean; session?: any; checking: boolean }>({ online: false, checking: false });
   const [evolutionStatus, setEvolutionStatus] = useState<{ online: boolean; state?: string; checking: boolean }>({ online: false, checking: false });
   const [isAstraReconnectOpen, setIsAstraReconnectOpen] = useState(false);
   const [astraPairLoading, setAstraPairLoading] = useState(false);
   const [astraPairResult, setAstraPairResult] = useState<string | null>(null);
 
   const [testWaPhone, setTestWaPhone] = useState('');
-  const [testWaMsg, setTestWaMsg] = useState('🏊 Olá! Teste oficial do servidor AstraCalls da RS Piscinas.');
+  const [testWaMsg, setTestWaMsg] = useState('Olá! Mensagem de teste da integração WhatsApp.');
   const [sendingWaTest, setSendingWaTest] = useState(false);
   const [waTestResult, setWaTestResult] = useState<string | null>(null);
 
@@ -90,157 +93,175 @@ export default function Settings() {
   const [loadingCalls, setLoadingCalls] = useState(false);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [playProgress, setPlayProgress] = useState(0);
+  const [playCurrentTime, setPlayCurrentTime] = useState(0);
+  const [playDuration, setPlayDuration] = useState(0);
   const [playSpeed, setPlaySpeed] = useState<number>(1);
   const audioIntervalRef = useRef<any>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const audioElementRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
-    if (userProfile?.whatsappSettings) {
-      const s = userProfile.whatsappSettings as any;
-      setCompanyName(s.companyName || '');
-      setCompanyLogo(s.companyLogo || '');
-      setUseSmsForReports(s.useSmsForReports || false);
-      
-      // Determine active provider - Prioritize explicit provider saved by the user
-      if (s.provider) {
-        setWaProvider(s.provider);
-      } else if (s.useEvolutionApi) {
-        setWaProvider('evolution');
-      } else if (s.useMetaApi) {
-        setWaProvider('meta');
-      } else if (s.useAstraCalls || s.useAstracalls || s.wavoipEnabled || s.astracallsUrl || s.astracallsApiKey || s.wavoipApiKey) {
-        setWaProvider('astracalls');
-      } else {
-        setWaProvider('manual');
+    if (audioElementRef.current) {
+      audioElementRef.current.playbackRate = playSpeed;
+    }
+  }, [playSpeed]);
+
+  useEffect(() => {
+    return () => {
+      if (audioElementRef.current) {
+        audioElementRef.current.pause();
+        audioElementRef.current = null;
       }
+      if (audioIntervalRef.current) clearInterval(audioIntervalRef.current);
+    };
+  }, []);
 
-      // AstraCalls values
-      setAstracallsUrl(s.astracallsUrl || s.wavoipApiUrl || 'https://calls.rspiscinas.app.br');
-      setAstracallsApiKey(s.astracallsApiKey || s.wavoipApiKey || 'rs_piscinas_segredo_2026');
-      const loadedAstraSession = (s.astracallsSessionId && s.astracallsSessionId !== '8090cca3add0b8eb3e41efb9eec363e4')
-        ? s.astracallsSessionId
-        : (s.sessionId && s.sessionId !== '8090cca3add0b8eb3e41efb9eec363e4' ? s.sessionId : '757dd05190fdb99d166f4e1651fb4963');
-      setAstracallsSessionId(loadedAstraSession);
-      setWavoipDeviceId(s.wavoipDeviceId || '');
+  useEffect(() => {
+    const s = (userProfile?.whatsappSettings || {}) as any;
 
-      // Evolution API values
-      setEvolutionApiUrl(s.evolutionApiUrl || '');
-      setEvolutionApiKey(s.evolutionApiKey || '');
-      setEvolutionInstanceName(s.evolutionInstanceName || '');
+    // Reseta TODOS os campos a partir dos dados exclusivos do administrador autenticado
+    setCompanyName(s.companyName || '');
+    setCompanyLogo(s.companyLogo || '');
+    setUseSmsForReports(Boolean(s.useSmsForReports));
 
-      // Meta API values
-      setMetaToken(s.metaToken || '');
-      setMetaPhoneNumberId(s.metaPhoneNumberId || '');
-      setMetaServerUrl(s.metaServerUrl || 'https://graph.facebook.com/v19.0');
-
-      // PIX values
-      if (s.pixKey) setPixKey(s.pixKey);
-      if (s.pixReceiverName) setPixReceiverName(s.pixReceiverName);
-      if (s.pixKeyType) setPixKeyType(s.pixKeyType);
-      if (s.autoAppendPix !== undefined) setAutoAppendPix(s.autoAppendPix);
+    if (s.provider) {
+      setWaProvider(s.provider);
+    } else if (s.useEvolutionApi) {
+      setWaProvider('evolution');
+    } else if (s.useMetaApi) {
+      setWaProvider('meta');
+    } else if (s.useAstraCalls || s.useAstracalls || s.wavoipEnabled || s.astracallsUrl || s.astracallsApiKey || s.wavoipApiKey) {
+      setWaProvider('astracalls');
+    } else {
+      setWaProvider('manual');
     }
 
-    // Carrega dados persistentes garantidos (reserva contra perda de dados)
+    const loadedAstraUrl = String(s.astracallsUrl || s.wavoipApiUrl || '').trim();
+    const loadedAstraKey = String(s.astracallsApiKey || s.wavoipApiKey || '').trim();
+    const loadedAstraSession = String(s.astracallsSessionId || s.sessionId || '').trim();
+    setAstracallsUrl(loadedAstraUrl);
+    setAstracallsApiKey(loadedAstraKey);
+    setAstracallsSessionId(loadedAstraSession);
+    setWavoipDeviceId(s.wavoipDeviceId || '');
+
+    const loadedEvoUrl = String(s.evolutionApiUrl || '').trim();
+    const loadedEvoKey = String(s.evolutionApiKey || '').trim();
+    const loadedEvoInst = String(s.evolutionInstanceName || '').trim();
+    setEvolutionApiUrl(loadedEvoUrl);
+    setEvolutionApiKey(loadedEvoKey);
+    setEvolutionInstanceName(loadedEvoInst);
+
+    setMetaToken(s.metaToken || '');
+    setMetaPhoneNumberId(s.metaPhoneNumberId || '');
+    setMetaServerUrl(s.metaServerUrl || 'https://graph.facebook.com/v19.0');
+
+    setPixKey(typeof s.pixKey === 'string' ? s.pixKey : '');
+    setPixReceiverName(typeof s.pixReceiverName === 'string' ? s.pixReceiverName : '');
+    setPixKeyType(s.pixKeyType || 'cnpj');
+    setAutoAppendPix(s.autoAppendPix !== undefined ? Boolean(s.autoAppendPix) : true);
+
+    setSyncAstraMessage(null);
+    setWaTestResult(null);
+    setStandardizeResult(null);
+
+    let cancelled = false;
     if (userProfile?.uid) {
-      getPersistentBusinessData(userProfile.uid).then(biz => {
-        if (biz.pixKey) setPixKey(biz.pixKey);
-        if (biz.pixReceiverName) setPixReceiverName(biz.pixReceiverName);
+      getPersistentBusinessData(userProfile.uid).then((biz) => {
+        if (cancelled) return;
+        setPixKey((prev) => prev || biz.pixKey || '');
+        setPixReceiverName((prev) => prev || biz.pixReceiverName || '');
         if (biz.pixKeyType) setPixKeyType(biz.pixKeyType);
         if (biz.autoAppendPix !== undefined) setAutoAppendPix(biz.autoAppendPix);
       });
-    }
 
-    // Load local SMS Gateway setting
-    setIsSmsGateway(localStorage.getItem('isSmsGateway') === 'true');
-
-    // Check Push status, AstraCalls status, Evolution status, and Call History
-    checkPushStatus();
-    checkAstraCallsStatus();
-    checkEvolutionStatus();
-    loadCallHistory();
-  }, [userProfile]);
-
-  const checkAstraCallsStatus = async () => {
-    setAstracallsStatus(prev => ({ ...prev, checking: true }));
-    try {
-      // 1. Tentar via backend proxy
-      try {
-        const res = await fetch(getApiUrl('/api/astracalls/status'));
-        const contentType = res.headers.get('content-type') || '';
-        if (res.ok && contentType.includes('application/json')) {
-          const data = await res.json();
-          if (data && data.session) {
-            const isConnected = data.session.state === 'open' || data.session.paired === true;
-            if (data.session.id) {
-              setAstracallsSessionId(data.session.id);
-            }
-            setAstracallsStatus({
-              online: isConnected,
-              session: data.session,
-              checking: false
-            });
-            return;
-          }
-        }
-      } catch (err) {}
-
-      // 2. Fallback direto ao AstraCalls
-      const directRes = await fetch('https://calls.rspiscinas.app.br/api/sessions', {
-        headers: { 'X-Api-Key': 'rs_piscinas_segredo_2026' }
-      });
-      if (directRes.ok) {
-        const dData = await directRes.json().catch(() => null);
-        const sess = dData?.sessions?.find((s: any) => s.state === 'open' || s.paired) || dData?.sessions?.[0];
-        const isConnected = sess && (sess.state === 'open' || sess.paired === true);
-        if (sess?.id) {
-          setAstracallsSessionId(sess.id);
-        }
-        setAstracallsStatus({
-          online: !!isConnected,
-          session: sess,
-          checking: false
-        });
+      setIsSmsGateway(localStorage.getItem(`isSmsGateway_${userProfile.uid}`) === 'true');
+      checkPushStatus();
+      if (loadedAstraUrl) {
+        checkAstraCallsStatus(loadedAstraUrl);
       } else {
         setAstracallsStatus({ online: false, checking: false });
       }
+      if (loadedEvoUrl && loadedEvoInst) {
+        checkEvolutionStatus(loadedEvoUrl, loadedEvoKey, loadedEvoInst);
+      } else {
+        setEvolutionStatus({ online: false, state: 'not_configured', checking: false });
+      }
+      loadCallHistory();
+    } else {
+      setIsSmsGateway(false);
+      setCallRecords([]);
+      setAstracallsStatus({ online: false, checking: false });
+      setEvolutionStatus({ online: false, state: 'not_configured', checking: false });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userProfile]);
+
+  const checkAstraCallsStatus = async (overrideUrl?: string) => {
+    const targetUrl = (overrideUrl ?? astracallsUrl).trim();
+    if (!targetUrl) {
+      setAstracallsStatus({ online: false, checking: false });
+      return;
+    }
+    setAstracallsStatus(prev => ({ ...prev, checking: true }));
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch(getApiUrl('/api/astracalls/status'), { headers });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        if (data && data.session) {
+          const isConnected = data.session.state === 'open' || data.session.paired === true;
+          if (data.session.id) {
+            setAstracallsSessionId(data.session.id);
+          }
+          setAstracallsStatus({
+            online: isConnected,
+            session: data.session,
+            checking: false
+          });
+          return;
+        }
+      }
+      setAstracallsStatus({ online: false, checking: false });
     } catch (e) {
       setAstracallsStatus({ online: false, checking: false });
     }
   };
 
   const handleSyncAstraSession = async () => {
+    const cleanUrl = astracallsUrl.trim();
+    if (!cleanUrl) {
+      setSyncAstraMessage('Informe primeiro a URL do seu servidor AstraCalls.');
+      return;
+    }
     setSyncingAstraSession(true);
     setSyncAstraMessage(null);
     try {
       let activeId = '';
       let activeSess: any = null;
 
-      // 1. Tentar via backend sync endpoint
-      try {
-        const res = await fetch(getApiUrl('/api/astracalls/sync-session'), { method: 'POST' });
-        if (res.ok) {
-          const data = await res.json();
-          if (data?.sessionId) {
-            activeId = data.sessionId;
-            activeSess = data.session;
-          }
+      const syncHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(getApiUrl('/api/astracalls/sync-session'), {
+        method: 'POST',
+        headers: syncHeaders,
+        body: JSON.stringify({
+          url: cleanUrl,
+          apiKey: astracallsApiKey.trim(),
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.sessionId) {
+          activeId = data.sessionId;
+          activeSess = data.session;
         }
-      } catch (e) {}
-
-      // 2. Fallback direto
-      if (!activeId) {
-        const directRes = await fetch('https://calls.rspiscinas.app.br/api/sessions', {
-          headers: { 'X-Api-Key': astracallsApiKey || 'rs_piscinas_segredo_2026' }
-        });
-        if (directRes.ok) {
-          const dData = await directRes.json();
-          const found = dData?.sessions?.find((s: any) => s.state === 'open' || s.paired) || dData?.sessions?.[0];
-          if (found?.id) {
-            activeId = found.id;
-            activeSess = found;
-          }
-        }
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        setSyncAstraMessage(errData?.error || 'Não foi possível sincronizar a sessão do seu servidor AstraCalls.');
+        return;
       }
 
       if (activeId) {
@@ -251,13 +272,14 @@ export default function Settings() {
           checking: false
         });
 
-        // Salva diretamente no banco Supabase para persistir imediatamente
         if (userProfile?.uid) {
           const { data: uRow } = await supabase.from('users').select('whatsapp_settings').eq('id', userProfile.uid).single();
           const current = (uRow?.whatsapp_settings || {}) as any;
           await supabase.from('users').update({
             whatsapp_settings: {
               ...current,
+              astracallsUrl: cleanUrl,
+              astracallsApiKey: astracallsApiKey.trim(),
               astracallsSessionId: activeId,
               useAstracalls: true,
               useAstraCalls: true
@@ -267,7 +289,7 @@ export default function Settings() {
 
         setSyncAstraMessage(`Sessão sincronizada com sucesso! ID ativo: ${activeId}`);
       } else {
-        setSyncAstraMessage('Nenhuma sessão aberta encontrada no AstraCalls. Verifique se o WhatsApp está conectado.');
+        setSyncAstraMessage('Nenhuma sessão aberta encontrada no seu servidor AstraCalls. Verifique se o WhatsApp está conectado.');
       }
     } catch (err: any) {
       setSyncAstraMessage(`Erro ao sincronizar: ${err.message}`);
@@ -277,13 +299,19 @@ export default function Settings() {
     }
   };
 
-  const checkEvolutionStatus = async () => {
+  const checkEvolutionStatus = async (overrideUrl?: string, overrideKey?: string, overrideInst?: string) => {
+    const targetUrl = (overrideUrl ?? evolutionApiUrl).trim();
+    const targetKey = (overrideKey ?? evolutionApiKey).trim();
+    const targetInst = (overrideInst ?? evolutionInstanceName).trim();
+    if (!targetUrl || !targetInst) {
+      setEvolutionStatus({ online: false, state: 'not_configured', checking: false });
+      return;
+    }
+
     setEvolutionStatus(prev => ({ ...prev, checking: true }));
     try {
-      const targetUrl = evolutionApiUrl || 'https://pool-evolution-api-018.cloud.pageup.dev.br';
-      const targetKey = evolutionApiKey || 'ef42eadca2ba52dd70ba5a721c32affd';
-      const targetInst = evolutionInstanceName || 'gestorpro';
-      const res = await fetch(getApiUrl(`/api/evolution/status?url=${encodeURIComponent(targetUrl)}&key=${encodeURIComponent(targetKey)}&instance=${encodeURIComponent(targetInst)}`));
+      const evoHeaders = await getAuthHeaders();
+      const res = await fetch(getApiUrl(`/api/evolution/status?url=${encodeURIComponent(targetUrl)}&key=${encodeURIComponent(targetKey)}&instance=${encodeURIComponent(targetInst)}`), { headers: evoHeaders });
       if (res.ok) {
         const data = await res.json();
         setEvolutionStatus({
@@ -301,9 +329,10 @@ export default function Settings() {
     setAstraPairLoading(true);
     setAstraPairResult(null);
     try {
+      const pairHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch(getApiUrl('/api/astracalls/pair'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: pairHeaders,
         body: JSON.stringify({
           sessionId: astracallsSessionId,
           url: astracallsUrl,
@@ -325,45 +354,53 @@ export default function Settings() {
   };
 
   const loadCallHistory = async () => {
+    const currentAdminId = (userProfile?.adminId || userProfile?.uid || '').trim();
+    if (!currentAdminId) {
+      setCallRecords([]);
+      return;
+    }
+
     setLoadingCalls(true);
     try {
-      try {
-        const res = await fetch(getApiUrl('/api/calls/history'));
-        const contentType = res.headers.get('content-type') || '';
-        if (res.ok && contentType.includes('application/json')) {
-          const data = await res.json();
-          if (data && data.logs) {
-            setCallRecords(data.logs);
-            setLoadingCalls(false);
-            return;
-          }
+      const historyHeaders = await getAuthHeaders();
+      const res = await fetch(getApiUrl('/api/calls/history'), { headers: historyHeaders });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        if (data && Array.isArray(data.logs)) {
+          setCallRecords(data.logs);
+          return;
         }
-      } catch (err) {}
-
-      // Fallback via Supabase settings
-      const { data: rows } = await supabase
-        .from('settings')
-        .select('id, monthlyprice, updated_at')
-        .like('id', 'call_log_%')
-        .order('updated_at', { ascending: false })
-        .limit(50);
-
-      if (rows && rows.length > 0) {
-        const logs: CallRecord[] = rows.map((r: any) => ({
-          id: r.id,
-          call_id: r.id,
-          client_name: 'Cliente RS Piscinas',
-          caller_name: 'Colaborador',
-          duration: Number(r.monthlyprice || 0),
-          status: 'completed',
-          has_recording: true,
-          recording_url: 'https://calls.rspiscinas.app.br',
-          created_at: r.updated_at
-        }));
-        setCallRecords(logs);
       }
+
+      // Fallback estritamente isolado pelo admin_id atual (nunca exibe registros de outros administradores)
+      const { data: ownedCallRows, error: callLogsErr } = await supabase
+        .from('call_logs')
+        .select('*')
+        .eq('admin_id', currentAdminId)
+        .order('created_at', { ascending: false })
+        .limit(100);
+
+      if (!callLogsErr && Array.isArray(ownedCallRows)) {
+        const mapped: CallRecord[] = ownedCallRows.map((r: any) => ({
+          id: r.id,
+          call_id: r.call_id || r.id,
+          client_name: r.client_name || 'Cliente',
+          caller_name: r.caller_name || 'Colaborador',
+          duration: Number(r.duration || 0),
+          status: r.status || 'completed',
+          has_recording: Boolean(r.has_recording || r.recording_url),
+          recording_url: r.recording_url || '',
+          created_at: r.created_at,
+        }));
+        setCallRecords(mapped);
+        return;
+      }
+
+      setCallRecords([]);
     } catch (e) {
       console.warn('Erro ao carregar histórico de chamadas:', e);
+      setCallRecords([]);
     } finally {
       setLoadingCalls(false);
     }
@@ -412,7 +449,8 @@ export default function Settings() {
     try {
       // 1. Tentar via backend
       try {
-        const res = await fetch(getApiUrl('/api/admin/standardize-phones'), { method: 'POST' });
+        const stdHeaders = await getAuthHeaders();
+        const res = await fetch(getApiUrl('/api/admin/standardize-phones'), { method: 'POST', headers: stdHeaders });
         if (res.ok) {
           const data = await res.json();
           setStandardizeResult({
@@ -424,8 +462,12 @@ export default function Settings() {
         }
       } catch (e) {}
 
-      // 2. Fallback direto no Supabase
-      const { data: clients } = await supabase.from('clients').select('id, name, phone');
+      // 2. Fallback direto no Supabase (estritamente isolado pelo admin autenticado)
+      if (!userProfile?.uid) return;
+      const { data: clients } = await supabase
+        .from('clients')
+        .select('id, name, phone')
+        .eq('admin_id', userProfile.uid);
       let updated = 0;
       for (const c of clients || []) {
         if (!c.phone) continue;
@@ -461,10 +503,66 @@ export default function Settings() {
     }
   };
 
+  const isValidAudioUrl = (url?: string | null): boolean => {
+    if (!url || typeof url !== 'string') return false;
+    const trimmed = url.trim();
+    return trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('/');
+  };
+
+  const buildDownloadFileName = (record: CallRecord): string => {
+    const cleanClient = (record.client_name || 'Cliente')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48) || 'Cliente';
+    const datePart = record.created_at
+      ? new Date(record.created_at).toISOString().slice(0, 10)
+      : new Date().toISOString().slice(0, 10);
+    const urlPath = (record.recording_url || '').split('?')[0].toLowerCase();
+    const ext = urlPath.endsWith('.mp4') || urlPath.endsWith('.m4a')
+      ? 'mp4'
+      : urlPath.endsWith('.ogg')
+      ? 'ogg'
+      : urlPath.endsWith('.mp3')
+      ? 'mp3'
+      : 'webm';
+    return `Gravacao_${cleanClient}_${datePart}.${ext}`;
+  };
+
+  const handleDownloadRecording = async (record: CallRecord) => {
+    if (!isValidAudioUrl(record.recording_url)) {
+      toast.error('Esta ligação não possui arquivo de áudio disponível para download.');
+      return;
+    }
+    const fileName = buildDownloadFileName(record);
+    try {
+      const response = await fetch(record.recording_url);
+      if (!response.ok) throw new Error('Falha ao baixar áudio');
+      const blob = await response.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+    } catch {
+      const a = document.createElement('a');
+      a.href = record.recording_url;
+      a.download = fileName;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+  };
+
   // Real Audio Playback for Call Recordings
   const togglePlayRecording = (record: CallRecord) => {
     if (playingId === record.id) {
-      // Pause
       if (audioElementRef.current) {
         audioElementRef.current.pause();
       }
@@ -473,63 +571,83 @@ export default function Settings() {
       return;
     }
 
-    // Stop any previous audio
     if (audioElementRef.current) {
       audioElementRef.current.pause();
       audioElementRef.current.currentTime = 0;
+      audioElementRef.current = null;
     }
     if (audioIntervalRef.current) clearInterval(audioIntervalRef.current);
 
-    setPlayingId(record.id);
-    setPlayProgress(0);
-
-    const hasRealAudioUrl = record.recording_url && (record.recording_url.startsWith('http://') || record.recording_url.startsWith('https://') || record.recording_url.startsWith('/'));
-
-    if (hasRealAudioUrl) {
-      try {
-        const audio = new Audio(record.recording_url);
-        audioElementRef.current = audio;
-        audio.playbackRate = playSpeed;
-
-        audio.ontimeupdate = () => {
-          if (audio.duration && !isNaN(audio.duration)) {
-            const pct = Math.min(100, Math.round((audio.currentTime / audio.duration) * 100));
-            setPlayProgress(pct);
-          }
-        };
-
-        audio.onended = () => {
-          setPlayingId(null);
-          setPlayProgress(0);
-        };
-
-        audio.onerror = () => {
-          console.warn('[Audio Player] Erro ao carregar arquivo de áudio remoto');
-        };
-
-        audio.play().catch((err) => {
-          console.warn('[Audio Player] Falha no auto-play:', err);
-        });
-        return;
-      } catch (err) {
-        console.warn('[Audio Player] Exceção:', err);
-      }
+    if (!isValidAudioUrl(record.recording_url)) {
+      toast.error('Esta chamada foi registrada sem arquivo de áudio gravado.');
+      setPlayingId(null);
+      setPlayProgress(0);
+      setPlayCurrentTime(0);
+      setPlayDuration(0);
+      return;
     }
 
-    // Fallback simulation timer if offline or legacy log without audio file
-    const totalSecs = Math.max(record.duration || 30, 5);
-    const intervalMs = (totalSecs * 1000) / 100;
+    const fallbackDuration = Math.max(record.duration || 1, 1);
+    setPlayingId(record.id);
+    setPlayProgress(0);
+    setPlayCurrentTime(0);
+    setPlayDuration(fallbackDuration);
 
-    audioIntervalRef.current = setInterval(() => {
-      setPlayProgress((prev) => {
-        if (prev >= 100) {
-          clearInterval(audioIntervalRef.current);
-          setPlayingId(null);
-          return 0;
+    try {
+      const audio = new Audio(record.recording_url);
+      audio.crossOrigin = 'anonymous';
+      audio.preload = 'metadata';
+      audio.volume = 1.0;
+      audio.muted = false;
+      audio.playbackRate = playSpeed;
+      audioElementRef.current = audio;
+
+      audio.onloadedmetadata = () => {
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+          setPlayDuration(Math.round(audio.duration));
         }
-        return prev + 1;
+      };
+
+      audio.ontimeupdate = () => {
+        const effectiveDuration =
+          Number.isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
+            : fallbackDuration;
+        setPlayCurrentTime(Math.floor(audio.currentTime));
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+          setPlayDuration(Math.round(audio.duration));
+        }
+        const pct = Math.min(100, Math.round((audio.currentTime / effectiveDuration) * 100));
+        setPlayProgress(pct);
+      };
+
+      audio.onended = () => {
+        setPlayingId(null);
+        setPlayProgress(0);
+        setPlayCurrentTime(0);
+      };
+
+      audio.onerror = () => {
+        console.warn('[Audio Player] Erro ao carregar arquivo de áudio remoto:', record.recording_url);
+        setPlayingId(null);
+        setPlayProgress(0);
+        setPlayCurrentTime(0);
+        toast.error('Não foi possível reproduzir este áudio no navegador. Tente usar o botão de download.');
+      };
+
+      audio.play().catch((err) => {
+        console.warn('[Audio Player] Falha ao iniciar reprodução:', err);
+        setPlayingId(null);
+        setPlayProgress(0);
+        setPlayCurrentTime(0);
+        toast.error('O navegador bloqueou ou não suportou a reprodução deste áudio. Tente baixar o arquivo.');
       });
-    }, intervalMs / playSpeed);
+    } catch (err) {
+      console.warn('[Audio Player] Exceção:', err);
+      setPlayingId(null);
+      setPlayProgress(0);
+      toast.error('Erro ao iniciar o reprodutor de áudio.');
+    }
   };
 
   const handleDeleteCall = async (id: string) => {
@@ -540,17 +658,29 @@ export default function Settings() {
       tone: 'danger',
     });
     if (!confirmed) return;
+
+    const previousRecords = callRecords;
     try {
-      // 1. Atualização otimista imediata na interface
-      setCallRecords(prev => prev.filter(r => r.id !== id));
+      setCallRecords((prev) => prev.filter((r) => r.id !== id));
 
-      // 2. Exclusão permanente direta na tabela settings do Supabase (onde call_log_* fica salvo)
-      await supabase.from('settings').delete().eq('id', id);
+      const delCallHeaders = await getAuthHeaders();
+      const res = await fetch(getApiUrl(`/api/calls/log/${encodeURIComponent(id)}`), {
+        method: 'DELETE',
+        headers: delCallHeaders,
+      });
 
-      // 3. Exclusão via API backend com endpoint absoluto
-      await fetch(getApiUrl(`/api/calls/log/${id}`), { method: 'DELETE' }).catch(() => {});
+      if (!res.ok) {
+        setCallRecords(previousRecords);
+        const errBody = await res.json().catch(() => ({}));
+        toast.error(errBody?.error || 'Não foi possível excluir esta gravação.');
+        return;
+      }
+
+      toast.success('Gravação excluída com sucesso.');
     } catch (e) {
       console.warn('Erro ao excluir registro de chamada:', e);
+      setCallRecords(previousRecords);
+      toast.error('Erro de conexão ao excluir gravação.');
     }
   };
 
@@ -613,11 +743,12 @@ export default function Settings() {
   };
 
   const toggleSmsGateway = () => {
+    if (!userProfile?.uid) return;
     const newValue = !isSmsGateway;
     setIsSmsGateway(newValue);
-    localStorage.setItem('isSmsGateway', String(newValue));
+    localStorage.setItem(`isSmsGateway_${userProfile.uid}`, String(newValue));
     if (newValue) {
-      alert('ATENÇÃO: Este aparelho agora é o Servidor de SMS Oficial.\nEle processará silenciosamente todos os envios de SMS solicitados por qualquer colaborador.');
+      toast.info('Este aparelho agora é o Servidor de SMS da sua conta e processará os envios de SMS solicitados pela sua equipe.');
     }
   };
 
@@ -663,14 +794,14 @@ export default function Settings() {
       const preservedStores = currentLive.partnerStores || localCurrent.partnerStores || [];
       const preservedTechs = currentLive.partnerTechnicians || localCurrent.partnerTechnicians || [];
 
-      // Chave PIX e Beneficiário com fallback garantido aos padrões oficiais
-      const effectivePixKey = (pixKey || '').trim() || currentLive.pixKey || localCurrent.pixKey || DEFAULT_PIX_KEY;
-      const effectivePixReceiver = (pixReceiverName || '').trim() || currentLive.pixReceiverName || localCurrent.pixReceiverName || DEFAULT_PIX_RECEIVER;
+      // Chave PIX e Beneficiário preenchidos exclusivamente por este administrador
+      const effectivePixKey = (pixKey || '').trim();
+      const effectivePixReceiver = (pixReceiverName || '').trim();
 
       const newSettings = {
         ...currentLive,
         ...localCurrent,
-        companyName,
+        companyName: companyName.trim(),
         companyLogo,
         useSmsForReports,
         pixKey: effectivePixKey,
@@ -688,21 +819,21 @@ export default function Settings() {
         useEvolutionApi: waProvider === 'evolution',
         useMetaApi: waProvider === 'meta',
         // AstraCalls Parameters
-        astracallsUrl,
-        astracallsApiKey,
-        astracallsSessionId,
+        astracallsUrl: astracallsUrl.trim(),
+        astracallsApiKey: astracallsApiKey.trim(),
+        astracallsSessionId: astracallsSessionId.trim(),
         wavoipEnabled: waProvider === 'astracalls',
-        wavoipDeviceId,
-        wavoipApiKey: astracallsApiKey,
-        wavoipApiUrl: astracallsUrl,
+        wavoipDeviceId: wavoipDeviceId.trim(),
+        wavoipApiKey: astracallsApiKey.trim(),
+        wavoipApiUrl: astracallsUrl.trim(),
         // Evolution Parameters
-        evolutionApiUrl,
-        evolutionApiKey,
-        evolutionInstanceName,
+        evolutionApiUrl: evolutionApiUrl.trim(),
+        evolutionApiKey: evolutionApiKey.trim(),
+        evolutionInstanceName: evolutionInstanceName.trim(),
         // Meta Parameters
-        metaToken,
-        metaPhoneNumberId,
-        metaServerUrl
+        metaToken: metaToken.trim(),
+        metaPhoneNumberId: metaPhoneNumberId.trim(),
+        metaServerUrl: metaServerUrl.trim()
       };
       
       const { error } = await supabase.from('users').update({
@@ -711,7 +842,7 @@ export default function Settings() {
       
       if (error) throw error;
 
-      // 2. Grava backup permanente em camada dupla (tabela settings + localStorage) para blindagem total contra apagamento
+      // 2. Grava backup isolado desta conta
       await savePersistentBusinessData(userProfile.uid, {
         pixKey: effectivePixKey,
         pixReceiverName: effectivePixReceiver,
@@ -724,10 +855,10 @@ export default function Settings() {
         userProfile.whatsappSettings = newSettings as any;
       }
       
-      alert('Configurações salvas com sucesso! A chave PIX e os avisos fixos estão preservados permanentemente.');
+      toast.success('Configurações da sua conta salvas com sucesso!');
     } catch (error: any) {
       console.error(error);
-      alert('Erro ao salvar as configurações: ' + error.message);
+      toast.error('Erro ao salvar as configurações: ' + error.message);
     } finally {
       setLoading(false);
     }
@@ -747,7 +878,7 @@ export default function Settings() {
           </div>
           <div>
             <h1 className="text-xl sm:text-2xl font-bold text-[#1E1B2E] dark:text-[#F4F1FA] tracking-tight">Configurações do Sistema</h1>
-            <p className="text-sm text-[#6B6782] dark:text-[#A39AB8]">Gerencie a identidade visual, integrações de WhatsApp, gravações e notificações da RS Piscinas.</p>
+            <p className="text-sm text-[#6B6782] dark:text-[#A39AB8]">Gerencie a identidade visual, dados fiscais, PIX, integrações de WhatsApp, gravações e notificações da sua conta.</p>
           </div>
         </div>
       </div>
@@ -772,7 +903,7 @@ export default function Settings() {
                 value={companyName}
                 onChange={(e) => setCompanyName(e.target.value)}
                 className="w-full p-3 border border-[#DDD6EB] rounded-lg focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none transition-all"
-                placeholder="Ex: RS Piscinas"
+                placeholder="Ex: Nome da sua empresa"
               />
               <p className="text-xs text-[#6B6782] mt-1">
                 Este nome aparecerá no cabeçalho do sistema e no portal do cliente.
@@ -888,7 +1019,7 @@ export default function Settings() {
                   type="text"
                   value={pixKey}
                   onChange={(e) => setPixKey(e.target.value)}
-                  placeholder="37666108000128"
+                  placeholder="Digite sua chave PIX (CNPJ, CPF, telefone ou e-mail)"
                   className="w-full p-2.5 bg-white border border-gray-300 rounded-lg text-xs font-mono font-medium outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
@@ -901,7 +1032,7 @@ export default function Settings() {
                   type="text"
                   value={pixReceiverName}
                   onChange={(e) => setPixReceiverName(e.target.value)}
-                  placeholder="Renivaldo Servin dos Santos Ltda "
+                  placeholder="Razão social ou nome completo do titular"
                   className="w-full p-2.5 bg-white border border-gray-300 rounded-lg text-xs font-medium outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
@@ -952,7 +1083,7 @@ export default function Settings() {
                   </span>
                 </h2>
                 <p className="text-sm text-[#6B6782] mt-0.5">
-                  Selecione e configure o motor responsável por enviar relatórios de rotas, cobranças, produtos e mensagens na RS Piscinas.
+                  Selecione e configure o motor responsável por enviar relatórios de rotas, cobranças, produtos e mensagens da sua empresa.
                 </p>
               </div>
             </div>
@@ -963,7 +1094,7 @@ export default function Settings() {
               <>
                 <button
                   type="button"
-                  onClick={checkEvolutionStatus}
+                  onClick={() => checkEvolutionStatus()}
                   disabled={evolutionStatus.checking}
                   className="px-3 py-1.5 bg-white border border-[#D8D0E8] text-[#5B21B6] hover:bg-[#F5F0FF] rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
                 >
@@ -993,7 +1124,7 @@ export default function Settings() {
                 </button>
                 <button
                   type="button"
-                  onClick={checkAstraCallsStatus}
+                  onClick={() => checkAstraCallsStatus()}
                   disabled={astracallsStatus.checking}
                   className="px-3 py-1.5 bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 rounded-lg text-xs font-medium flex items-center gap-1.5 shadow-sm transition-colors"
                 >
@@ -1113,20 +1244,56 @@ export default function Settings() {
                     type="text"
                     value={astracallsUrl}
                     onChange={(e) => setAstracallsUrl(e.target.value)}
-                    placeholder="https://calls.rspiscinas.app.br"
+                    placeholder="https://seu-servidor-astracalls.com.br"
                     className="w-full p-2.5 bg-white border border-gray-300 rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 mb-1">Chave de API / Segredo</label>
-                  <input
-                    type="password"
-                    value={astracallsApiKey}
-                    onChange={(e) => setAstracallsApiKey(e.target.value)}
-                    placeholder="rs_piscinas_segredo_2026"
-                    className="w-full p-2.5 bg-white border border-gray-300 rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
+                  <div className="relative flex items-center">
+                    <input
+                      type={showAstraApiKey ? 'text' : 'password'}
+                      value={astracallsApiKey}
+                      onChange={(e) => setAstracallsApiKey(e.target.value)}
+                      placeholder="Digite a chave da API"
+                      className="w-full p-2.5 pr-16 bg-white border border-gray-300 rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    <div className="absolute right-1.5 flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowAstraApiKey((prev) => !prev)}
+                        title={showAstraApiKey ? 'Ocultar chave' : 'Visualizar chave'}
+                        className="p-1.5 text-gray-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-md transition-colors cursor-pointer"
+                      >
+                        {showAstraApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!astracallsApiKey) return;
+                          try {
+                            await navigator.clipboard.writeText(astracallsApiKey);
+                            setCopiedAstraApiKey(true);
+                            setTimeout(() => setCopiedAstraApiKey(false), 2000);
+                          } catch {
+                            const textarea = document.createElement('textarea');
+                            textarea.value = astracallsApiKey;
+                            document.body.appendChild(textarea);
+                            textarea.select();
+                            document.execCommand('copy');
+                            document.body.removeChild(textarea);
+                            setCopiedAstraApiKey(true);
+                            setTimeout(() => setCopiedAstraApiKey(false), 2000);
+                          }
+                        }}
+                        title="Copiar chave"
+                        className="p-1.5 text-gray-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-md transition-colors cursor-pointer"
+                      >
+                        {copiedAstraApiKey ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
                 <div>
@@ -1146,7 +1313,7 @@ export default function Settings() {
                     type="text"
                     value={astracallsSessionId}
                     onChange={(e) => setAstracallsSessionId(e.target.value)}
-                    placeholder="757dd05190fdb99d166f4e1651fb4963"
+                    placeholder="Cole o ID da sua sessão WhatsApp"
                     className="w-full p-2.5 bg-white border border-gray-300 rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                   {syncAstraMessage && (
@@ -1161,19 +1328,19 @@ export default function Settings() {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
                 <div className="p-3 bg-white rounded-lg border border-gray-200">
                   <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider block mb-0.5">Servidor Conectado</span>
-                  <p className="text-xs font-bold text-gray-900 font-mono truncate">{astracallsUrl}</p>
+                  <p className="text-xs font-bold text-gray-900 font-mono truncate">{astracallsUrl || 'Não configurado'}</p>
                 </div>
                 <div className="p-3 bg-white rounded-lg border border-gray-200">
                   <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider block mb-0.5">Sessão Ativa</span>
                   <p className="text-xs font-bold text-emerald-700 font-mono truncate">
-                    {astracallsStatus.session?.name || 'WhatsApp Principal'} {astracallsStatus.session?.jid ? `(${astracallsStatus.session.jid.split('@')[0]})` : ''}
+                    {astracallsStatus.session?.name || (astracallsSessionId ? 'Sessão configurada' : 'Não configurada')} {astracallsStatus.session?.jid ? `(${astracallsStatus.session.jid.split('@')[0]})` : ''}
                   </p>
                 </div>
                 <div className="p-3 bg-white rounded-lg border border-[#E6E2F0]">
                   <span className="text-[11px] font-semibold text-[#6B6782] uppercase tracking-wider block mb-0.5">Gravação VoIP</span>
                   <p className="text-xs font-bold text-[#6B21A8] flex items-center gap-1">
                     <Mic size={14} className="text-[#6B21A8]" />
-                    Automática Ativa
+                    Isolada por Conta
                   </p>
                 </div>
               </div>
@@ -1184,10 +1351,14 @@ export default function Settings() {
                     <AlertCircle size={20} className="text-amber-600 shrink-0" />
                     <div>
                       <p className="text-xs text-amber-900 font-bold">
-                        WhatsApp Desconectado no AstraCalls ({astracallsStatus.session?.state || 'logged_out'})
+                        {astracallsUrl
+                          ? `WhatsApp Desconectado no AstraCalls (${astracallsStatus.session?.state || 'desconectado'})`
+                          : 'AstraCalls ainda não configurado'}
                       </p>
                       <p className="text-[11px] text-amber-700">
-                        Para reativar os envios pelo AstraCalls, clique em Reconectar para iniciar o pareamento por QR Code.
+                        {astracallsUrl
+                          ? 'Para reativar os envios pelo AstraCalls, clique em Reconectar para iniciar o pareamento por QR Code.'
+                          : 'Preencha a URL, Chave API e Session ID do seu servidor AstraCalls e salve para conectar.'}
                       </p>
                     </div>
                   </div>
@@ -1195,20 +1366,23 @@ export default function Settings() {
                     <button
                       type="button"
                       onClick={() => setIsAstraReconnectOpen(true)}
-                      className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg shadow-sm transition-colors flex items-center gap-1.5"
+                      disabled={!astracallsUrl}
+                      className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg shadow-sm transition-colors flex items-center gap-1.5 disabled:opacity-50"
                     >
                       <QrCode size={14} />
                       Reconectar / QR Code
                     </button>
-                    <a
-                      href="https://calls.rspiscinas.app.br"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3 py-1.5 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 text-xs font-medium rounded-lg shadow-sm transition-colors flex items-center gap-1"
-                    >
-                      <ExternalLink size={13} />
-                      Painel Web
-                    </a>
+                    {astracallsUrl && /^https?:\/\//i.test(astracallsUrl) && (
+                      <a
+                        href={astracallsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 text-xs font-medium rounded-lg shadow-sm transition-colors flex items-center gap-1"
+                      >
+                        <ExternalLink size={13} />
+                        Painel Web
+                      </a>
+                    )}
                   </div>
                 </div>
               )}
@@ -1230,7 +1404,7 @@ export default function Settings() {
                     type="text"
                     value={evolutionApiUrl}
                     onChange={(e) => setEvolutionApiUrl(e.target.value)}
-                    placeholder="https://pool-evolution-api-018.cloud.pageup.dev.br"
+                    placeholder="https://sua-evolution-api.com.br"
                     className="w-full p-2.5 bg-white border border-[#DDD6EB] rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8]"
                   />
                 </div>
@@ -1252,7 +1426,7 @@ export default function Settings() {
                     type="text"
                     value={evolutionInstanceName}
                     onChange={(e) => setEvolutionInstanceName(e.target.value)}
-                    placeholder="Ex: rspiscinas"
+                    placeholder="Ex: minha_empresa"
                     className="w-full p-2.5 bg-white border border-[#DDD6EB] rounded-lg text-xs font-mono outline-none focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8]"
                   />
                 </div>
@@ -1262,17 +1436,23 @@ export default function Settings() {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
                 <div className="p-3 bg-white rounded-lg border border-[#E6E2F0]">
                   <span className="text-[11px] font-semibold text-[#6B6782] uppercase tracking-wider block mb-0.5">Servidor Evolution</span>
-                  <p className="text-xs font-bold text-[#1E1B2E] font-mono truncate">{evolutionApiUrl || 'https://pool-evolution-api-018.cloud.pageup.dev.br'}</p>
+                  <p className="text-xs font-bold text-[#1E1B2E] font-mono truncate">{evolutionApiUrl || 'Não configurado'}</p>
                 </div>
                 <div className="p-3 bg-white rounded-lg border border-[#E6E2F0]">
                   <span className="text-[11px] font-semibold text-[#6B6782] uppercase tracking-wider block mb-0.5">Instância Conectada</span>
-                  <p className="text-xs font-bold text-[#6B21A8] font-mono truncate">{evolutionInstanceName || 'gestorpro'}</p>
+                  <p className="text-xs font-bold text-[#6B21A8] font-mono truncate">{evolutionInstanceName || 'Não configurada'}</p>
                 </div>
                 <div className="p-3 bg-white rounded-lg border border-[#E6E2F0]">
                   <span className="text-[11px] font-semibold text-[#6B6782] uppercase tracking-wider block mb-0.5">Status de Envio</span>
                   <p className="text-xs font-bold flex items-center gap-1.5 text-emerald-700">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                    {evolutionStatus.online ? 'Online (Pronto para Envios)' : (evolutionStatus.state === 'error' ? 'Erro na Verificação' : 'Verificando...')}
+                    <span className={`w-2 h-2 rounded-full ${evolutionStatus.online ? 'bg-emerald-500 animate-pulse' : 'bg-gray-400'}`} />
+                    {evolutionStatus.online
+                      ? 'Online (Pronto para Envios)'
+                      : evolutionStatus.state === 'not_configured'
+                      ? 'Não configurado'
+                      : evolutionStatus.state === 'error'
+                      ? 'Erro na Verificação'
+                      : 'Desconectado'}
                   </p>
                 </div>
               </div>
@@ -1431,13 +1611,13 @@ export default function Settings() {
                   <input
                     type="text"
                     readOnly
-                    value="https://www.rspiscinas.app.br/api/webhook/astracalls"
+                    value={`${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhook/astracalls`}
                     className="flex-1 p-2 bg-white border border-gray-300 rounded-lg text-xs font-mono text-gray-700 select-all"
                   />
                   <button
                     type="button"
                     onClick={() => {
-                      navigator.clipboard.writeText('https://www.rspiscinas.app.br/api/webhook/astracalls');
+                      navigator.clipboard.writeText(`${window.location.origin}/api/webhook/astracalls`);
                       setCopiedWebhook(true);
                       setTimeout(() => setCopiedWebhook(false), 2000);
                     }}
@@ -1455,13 +1635,13 @@ export default function Settings() {
                   <input
                     type="text"
                     readOnly
-                    value="https://www.rspiscinas.app.br/api/webhook/evolution"
+                    value={`${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhook/evolution`}
                     className="flex-1 p-2 bg-white border border-gray-300 rounded-lg text-xs font-mono text-gray-700 select-all"
                   />
                   <button
                     type="button"
                     onClick={() => {
-                      navigator.clipboard.writeText('https://www.rspiscinas.app.br/api/webhook/evolution');
+                      navigator.clipboard.writeText(`${window.location.origin}/api/webhook/evolution`);
                       setCopiedWebhook(true);
                       setTimeout(() => setCopiedWebhook(false), 2000);
                     }}
@@ -1528,8 +1708,10 @@ export default function Settings() {
             </p>
           </div>
           <div className="rs-card rs-card-interactive p-3.5 rounded-xl">
-            <span className="text-xs text-[#6B6782] dark:text-[#A39AB8] font-medium">Gravação de Áudio</span>
-            <p className="text-xl font-bold text-[#7C3AED] dark:text-[#C4B5FD] mt-1">100% Ativa</p>
+            <span className="text-xs text-[#6B6782] dark:text-[#A39AB8] font-medium">Com Áudio Salvo</span>
+            <p className="text-xl font-bold text-[#7C3AED] dark:text-[#C4B5FD] mt-1 tabular-nums">
+              {callRecords.filter((c) => isValidAudioUrl(c.recording_url)).length} de {callRecords.length}
+            </p>
           </div>
         </div>
 
@@ -1562,6 +1744,7 @@ export default function Settings() {
             <div className="space-y-3">
               {callRecords.map((record) => {
                 const isThisPlaying = playingId === record.id;
+                const hasRealAudio = isValidAudioUrl(record.recording_url);
                 const formattedDate = new Date(record.created_at).toLocaleString('pt-BR', {
                   day: '2-digit',
                   month: '2-digit',
@@ -1575,8 +1758,8 @@ export default function Settings() {
                     key={record.id}
                     className={`p-4 rounded-xl border transition-all duration-200 ${
                       isThisPlaying 
-                        ? 'bg-[#F5F0FF] border-[#C084FC] ring-2 ring-[#6B21A8]/15 shadow-sm' 
-                        : 'bg-white border-[#E6E2F0] hover:border-[#D8D0E8] hover:shadow-xs'
+                        ? 'bg-[#F5F0FF] dark:bg-[#23193A] border-[#C084FC] ring-2 ring-[#6B21A8]/15 shadow-sm' 
+                        : 'bg-white dark:bg-[#1A1527] border-[#E6E2F0] dark:border-[#2C2540] hover:border-[#D8D0E8] hover:shadow-xs'
                     }`}
                   >
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1585,24 +1768,41 @@ export default function Settings() {
                         <button
                           type="button"
                           onClick={() => togglePlayRecording(record)}
+                          disabled={!hasRealAudio}
                           className={`w-11 h-11 rounded-full flex items-center justify-center transition-all shrink-0 shadow-xs ${
-                            isThisPlaying 
-                              ? 'bg-[#6B21A8] text-white animate-pulse' 
-                              : 'bg-[#F3E8FF] text-[#6B21A8] hover:bg-[#E9D5FF]'
+                            !hasRealAudio
+                              ? 'bg-[#F1EFF6] dark:bg-[#262038] text-[#A39AB8] cursor-not-allowed'
+                              : isThisPlaying 
+                              ? 'bg-[#6B21A8] text-white' 
+                              : 'bg-[#F3E8FF] text-[#6B21A8] hover:bg-[#E9D5FF] cursor-pointer'
                           }`}
-                          title={isThisPlaying ? 'Pausar Gravação' : 'Ouvir Gravação'}
+                          title={
+                            !hasRealAudio
+                              ? 'Sem arquivo de áudio gravado nesta chamada'
+                              : isThisPlaying
+                              ? 'Pausar Gravação'
+                              : 'Ouvir Gravação'
+                          }
                         >
                           {isThisPlaying ? <Pause size={20} /> : <Play size={20} className="ml-0.5" />}
                         </button>
 
                         <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-[#1E1B2E] text-sm">{record.client_name}</span>
-                            <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                              Chamada Finalizada
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-[#1E1B2E] dark:text-[#F4F1FA] text-sm">
+                              {record.client_name || 'Cliente'}
                             </span>
+                            {hasRealAudio ? (
+                              <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                • Áudio gravado
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                                • Sem áudio gravado
+                              </span>
+                            )}
                           </div>
-                          <div className="flex items-center gap-3 text-xs text-[#6B6782] mt-0.5">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#6B6782] dark:text-[#A39AB8] mt-0.5">
                             <span className="flex items-center gap-1">
                               <User size={12} /> {record.caller_name || 'Colaborador'}
                             </span>
@@ -1611,8 +1811,8 @@ export default function Settings() {
                               <Clock size={12} /> {formattedDate}
                             </span>
                             <span>•</span>
-                            <span className="font-semibold text-[#1E1B2E] font-mono">
-                              ⏱️ {formatSecs(record.duration || 0)}
+                            <span className="font-semibold text-[#1E1B2E] dark:text-[#F4F1FA] font-mono tabular-nums">
+                              {formatSecs(record.duration || 0)}
                             </span>
                           </div>
                         </div>
@@ -1624,25 +1824,26 @@ export default function Settings() {
                           <button
                             type="button"
                             onClick={() => setPlaySpeed(playSpeed === 1 ? 1.5 : (playSpeed === 1.5 ? 2 : 1))}
-                            className="px-2 py-1 bg-white border border-[#D8B4FE] rounded text-xs font-bold text-[#6B21A8] shadow-xs"
+                            className="px-2 py-1 bg-white dark:bg-[#1E192B] border border-[#D8B4FE] dark:border-[#4C3A72] rounded text-xs font-bold text-[#6B21A8] dark:text-[#D8B4FE] shadow-xs cursor-pointer tabular-nums"
                             title="Velocidade de Reprodução"
                           >
                             {playSpeed}x
                           </button>
                         )}
-                        <a
-                          href={record.recording_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="p-2 text-[#6B6782] hover:text-[#6B21A8] hover:bg-[#F5F0FF] rounded-lg transition-colors"
-                          title="Abrir no Servidor AstraCalls"
-                        >
-                          <Download size={16} />
-                        </a>
+                        {hasRealAudio && (
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadRecording(record)}
+                            className="p-2 text-[#6B6782] dark:text-[#A39AB8] hover:text-[#6B21A8] hover:bg-[#F5F0FF] dark:hover:bg-[#2A223D] rounded-lg transition-colors cursor-pointer"
+                            title={`Baixar gravação (${buildDownloadFileName(record)})`}
+                          >
+                            <Download size={16} />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleDeleteCall(record.id)}
-                          className="p-2 text-[#948FA8] hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                          className="p-2 text-[#948FA8] hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors cursor-pointer"
                           title="Excluir Registro"
                         >
                           <Trash2 size={16} />
@@ -1652,27 +1853,37 @@ export default function Settings() {
 
                     {/* Interactive Player Timeline Bar */}
                     {isThisPlaying && (
-                      <div className="mt-3 pt-3 border-t border-[#E6E2F0] animate-fadeIn">
+                      <div className="mt-3 pt-3 border-t border-[#E6E2F0] dark:border-[#2C2540] animate-fadeIn">
                         <div className="flex items-center gap-3">
-                          <span className="text-[11px] font-mono font-medium text-[#6B21A8]">
-                            {formatSecs(Math.round(((record.duration || 30) * playProgress) / 100))}
+                          <span className="text-[11px] font-mono font-medium text-[#6B21A8] dark:text-[#D8B4FE] tabular-nums">
+                            {formatSecs(playCurrentTime)}
                           </span>
-                          <div className="flex-1 relative h-2 bg-[#E9D5FF] rounded-full overflow-hidden">
+                          <div
+                            onClick={(e) => {
+                              const audio = audioElementRef.current;
+                              if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                              audio.currentTime = ratio * audio.duration;
+                            }}
+                            className="flex-1 relative h-2 bg-[#E9D5FF] dark:bg-[#2F244A] rounded-full overflow-hidden cursor-pointer"
+                            title="Clique para avançar ou voltar no áudio"
+                          >
                             <div 
                               className="h-full bg-gradient-to-r from-[#581C87] to-[#7C3AED] rounded-full transition-all duration-150"
                               style={{ width: `${playProgress}%` }}
                             />
                           </div>
-                          <span className="text-[11px] font-mono font-medium text-[#6B6782]">
-                            {formatSecs(record.duration || 30)}
+                          <span className="text-[11px] font-mono font-medium text-[#6B6782] dark:text-[#A39AB8] tabular-nums">
+                            {formatSecs(playDuration || record.duration || 0)}
                           </span>
                         </div>
-                        <div className="flex items-center justify-between text-[11px] text-[#6B21A8] mt-1 font-medium">
+                        <div className="flex items-center justify-between text-[11px] text-[#6B21A8] dark:text-[#D8B4FE] mt-1 font-medium">
                           <span className="flex items-center gap-1">
-                            <Activity size={12} className="animate-pulse" />
-                            Reproduzindo áudio da gravação AstraCalls...
+                            <Activity size={12} />
+                            Reproduzindo gravação de {record.client_name || 'Cliente'}...
                           </span>
-                          <span>Codec: Opus / HD Audio</span>
+                          <span>Áudio real (Opus)</span>
                         </div>
                       </div>
                     )}
@@ -1900,12 +2111,12 @@ export default function Settings() {
                     {astracallsStatus.online ? 'Conectado (Online / Pareado)' : 'Desconectado (Aguardando Pareamento)'}
                   </p>
                   <p className="text-[11px] text-gray-500 truncate font-mono">
-                    ID: {astracallsSessionId || 'Sessão padrão'}
+                    ID: {astracallsSessionId || 'Não configurado'}
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={checkAstraCallsStatus}
+                  onClick={() => checkAstraCallsStatus()}
                   disabled={astracallsStatus.checking}
                   className="px-2.5 py-1.5 bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 rounded-lg text-xs font-medium flex items-center gap-1 shadow-sm shrink-0"
                 >
@@ -1957,15 +2168,17 @@ export default function Settings() {
                   {astraPairLoading ? 'Iniciando Pareamento...' : 'Iniciar Pareamento / Gerar QR Code'}
                 </button>
 
-                <a
-                  href="https://calls.rspiscinas.app.br"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-800 rounded-xl font-medium text-xs flex items-center justify-center gap-2 transition-colors border border-gray-200"
-                >
-                  <ExternalLink size={14} />
-                  Abrir Painel Oficial AstraCalls (calls.rspiscinas.app.br)
-                </a>
+                {astracallsUrl && /^https?:\/\//i.test(astracallsUrl) && (
+                  <a
+                    href={astracallsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-800 rounded-xl font-medium text-xs flex items-center justify-center gap-2 transition-colors border border-gray-200"
+                  >
+                    <ExternalLink size={14} />
+                    Abrir Painel do Seu Servidor AstraCalls
+                  </a>
+                )}
               </div>
             </div>
 

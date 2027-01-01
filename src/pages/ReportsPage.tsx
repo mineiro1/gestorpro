@@ -2,6 +2,9 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { expensesService, ExpenseItem } from '../lib/expensesService';
+import { getPersistentBusinessData } from '../lib/persistentBusinessData';
+import { extractVisitTiming, formatCleaningDuration } from '../lib/visitGeofenceService';
+import { useNavigate } from 'react-router-dom';
 import { 
   BarChart3, 
   Calendar, 
@@ -13,6 +16,7 @@ import {
   Receipt, 
   CheckCircle2, 
   AlertCircle, 
+  AlertTriangle,
   Download, 
   Printer, 
   RefreshCw, 
@@ -27,7 +31,9 @@ import {
   Share2,
   ExternalLink,
   MessageCircle,
-  ArrowLeft
+  ArrowLeft,
+  Users,
+  Clock
 } from 'lucide-react';
 
 interface PaymentItem {
@@ -36,13 +42,92 @@ interface PaymentItem {
   client_name?: string;
   amount: number;
   paid_date: string;
+  due_date?: string;
+  ref_month?: number;
+  ref_year?: number;
   method?: string;
   type: 'mensalidade' | 'avulso';
   notes?: string;
 }
 
+function toLocalYMD(raw?: string | null): string {
+  if (!raw) return '';
+  const trimmed = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
+    const parsed = new Date(trimmed);
+    if (!isNaN(parsed.getTime())) {
+      const y = parsed.getFullYear();
+      const m = String(parsed.getMonth() + 1).padStart(2, '0');
+      const d = String(parsed.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+  }
+  return trimmed.slice(0, 10);
+}
+
+function parseYMDToLocalMidnight(raw?: string | null): Date | null {
+  const ymd = toLocalYMD(raw);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+  if (!match) return null;
+  const year = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  const day = parseInt(match[3], 10);
+  const d = new Date(year, month - 1, day);
+  d.setHours(0, 0, 0, 0);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+function calculateNextDueDateHelper(currentDueDateStr: string, baseDueDay: number): string {
+  const parts = currentDueDateStr.slice(0, 10).split('-').map(Number);
+  let year = parts[0];
+  let month = parts[1] + 1;
+  if (month > 12) {
+    month = 1;
+    year += 1;
+  }
+  const lastDay = new Date(year, month, 0).getDate();
+  const nextDay = Math.min(Math.max(1, baseDueDay || parts[2] || 1), lastDay);
+  return `${year}-${String(month).padStart(2, '0')}-${String(nextDay).padStart(2, '0')}`;
+}
+
+function normalizeNameForMatch(name?: string | null): string {
+  if (!name) return '';
+  return String(name)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseJobPhoneDigits(phone?: string | null, description?: string | null): string {
+  const direct = String(phone || '').replace(/\D/g, '');
+  if (direct.length >= 8 && direct !== '00000000000') return direct;
+  if (description && description.includes('Telefone:')) {
+    const after = description.split('Telefone:')[1] || '';
+    const part = after.split('Endereço:')[0]?.split('\n')[0] || '';
+    const extracted = part.replace(/\D/g, '');
+    if (extracted.length >= 8) return extracted;
+  }
+  return '';
+}
+
+function phonesMatchForReport(rawA?: string | null, rawB?: string | null): boolean {
+  const a = String(rawA || '').replace(/\D/g, '').replace(/^55(?=\d{10,11}$)/, '');
+  const b = String(rawB || '').replace(/\D/g, '').replace(/^55(?=\d{10,11}$)/, '');
+  if (a.length < 8 || b.length < 8) return false;
+  if (a === b) return true;
+  if (a.slice(-8) !== b.slice(-8)) return false;
+  const dddA = a.length >= 10 ? a.slice(0, 2) : '';
+  const dddB = b.length >= 10 ? b.slice(0, 2) : '';
+  if (dddA && dddB) return dddA === dddB;
+  return true;
+}
+
 export default function ReportsPage() {
   const { userProfile, isAdmin, isManager } = useAuth();
+  const navigate = useNavigate();
 
   const getEffectiveAdminId = () => {
     if (isAdmin && userProfile?.uid) return userProfile.uid;
@@ -55,13 +140,13 @@ export default function ReportsPage() {
         return parsed.role === 'admin' ? parsed.uid : (parsed.adminId || parsed.uid);
       }
     } catch {}
-    return '698dfcdd-7c91-4df5-aaee-eae9e67f15ae';
+    return '';
   };
 
   const targetAdminId = getEffectiveAdminId();
 
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'overview' | 'revenues' | 'expenses'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'profitability' | 'delinquency' | 'revenues' | 'expenses'>('overview');
   const [selectedMonth, setSelectedMonth] = useState(() => {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -70,6 +155,14 @@ export default function ReportsPage() {
   const [payments, setPayments] = useState<PaymentItem[]>([]);
   const [expenses, setExpenses] = useState<ExpenseItem[]>([]);
   const [allClients, setAllClients] = useState<any[]>([]);
+  const [allVisits, setAllVisits] = useState<Array<{ id: string; client_id: string; date: string; time?: string; status?: string; location?: any }>>([]);
+  const [adminPixInfo, setAdminPixInfo] = useState<{ pixKey: string; pixReceiverName: string }>({ pixKey: '', pixReceiverName: '' });
+
+  // Filtros e ordenação das novas abas
+  const [profitSortBy, setProfitSortBy] = useState<'lowest_profit' | 'highest_profit' | 'highest_revenue' | 'most_visits'>('lowest_profit');
+  const [costAllocationMode, setCostAllocationMode] = useState<'per_client' | 'per_visit'>('per_client');
+  const [customCostOverride, setCustomCostOverride] = useState<string>('');
+  const [delinquencyFilter, setDelinquencyFilter] = useState<'overdue' | 'all_unpaid'>('overdue');
 
   // Search filter
   const [searchTerm, setSearchTerm] = useState('');
@@ -92,82 +185,135 @@ export default function ReportsPage() {
     setLoading(true);
 
     try {
-      // 1. Carregar Pagamentos de Mensalidades
-      const paymentsQuery = supabase
-        .from('payments')
-        .select('*')
-        .eq('admin_id', adminId);
+      const fetchAllPaginated = async (table: string, selectCols: string, maxPages = 10) => {
+        const collected: any[] = [];
+        const pageSize = 1000;
+        for (let page = 0; page < maxPages; page++) {
+          const from = page * pageSize;
+          const to = from + pageSize - 1;
+          const { data, error } = await supabase
+            .from(table)
+            .select(selectCols)
+            .eq('admin_id', adminId)
+            .range(from, to);
+          if (error || !data || data.length === 0) break;
+          collected.push(...data);
+          if (data.length < pageSize) break;
+        }
+        return collected;
+      };
 
-      // 2. Carregar Clientes com todas as datas e histórico para apurar meta da época
-      const clientsQuery = supabase
-        .from('clients')
-        .select('*')
-        .eq('admin_id', adminId);
-
-      // 3. Carregar Ordens de Serviço Avulsas
-      const jobsQuery = supabase
-        .from('oneoffjobs')
-        .select('*')
-        .eq('admin_id', adminId);
-
-      // 4. Carregar Despesas cadastradas
-      const expensesPromise = expensesService.getExpenses(adminId);
-
-      const [paymentsRes, clientsRes, jobsRes, loadedExpenses] = await Promise.all([
-        paymentsQuery,
-        clientsQuery,
-        jobsQuery,
-        expensesPromise
+      const [paymentsRows, clientsRes, jobsRows, loadedExpenses, visitsRows, bizPix] = await Promise.all([
+        fetchAllPaginated('payments', '*', 10),
+        supabase.from('clients').select('*').eq('admin_id', adminId),
+        fetchAllPaginated('oneoffjobs', '*', 5),
+        expensesService.getExpenses(adminId),
+        fetchAllPaginated('visits', 'id, client_id, date, time, status, location', 10),
+        getPersistentBusinessData(adminId).catch(() => ({ pixKey: '', pixReceiverName: '' }))
       ]);
 
+      const clientsList: any[] = clientsRes.data || [];
       const clientMap = new Map<string, string>();
+      const clientByNormalizedName = new Map<string, any>();
 
-      if (clientsRes.data) {
-        setAllClients(clientsRes.data);
-        clientsRes.data.forEach((c: any) => {
-          clientMap.set(c.id, c.name);
-        });
-      }
+      setAllClients(clientsList);
+      clientsList.forEach((c: any) => {
+        clientMap.set(c.id, c.name);
+        const normName = normalizeNameForMatch(c.name);
+        if (normName && !clientByNormalizedName.has(normName)) {
+          clientByNormalizedName.set(normName, c);
+        }
+      });
+
+      const resolveClientIdForJob = (job: any): string | undefined => {
+        if (job.client_id && clientMap.has(job.client_id)) {
+          return String(job.client_id);
+        }
+        const jobPhone = parseJobPhoneDigits(job.client_phone, job.description);
+        if (jobPhone) {
+          const matchedByPhone = clientsList.find(
+            (c) => phonesMatchForReport(c.phone, jobPhone) || phonesMatchForReport(c.local_phone, jobPhone)
+          );
+          if (matchedByPhone) return String(matchedByPhone.id);
+        }
+        const normJobName = normalizeNameForMatch(job.client_name || job.title);
+        if (normJobName) {
+          const matchedByName = clientByNormalizedName.get(normJobName);
+          if (matchedByName) return String(matchedByName.id);
+        }
+        return job.client_id ? String(job.client_id) : undefined;
+      };
+
+      setAllVisits(visitsRows as any);
+
+      setAdminPixInfo({
+        pixKey: (bizPix?.pixKey || (userProfile?.whatsappSettings as any)?.pixKey || '').trim(),
+        pixReceiverName: (bizPix?.pixReceiverName || (userProfile?.whatsappSettings as any)?.pixReceiverName || '').trim(),
+      });
 
       setExpenses(loadedExpenses);
 
       // Monta lista de recebimentos (mensalidades + avulsos)
       const unifiedPayments: PaymentItem[] = [];
 
-      if (paymentsRes.data) {
-        paymentsRes.data.forEach((p: any) => {
-          const rawDate = p.paid_date || p.created_at;
-          unifiedPayments.push({
-            id: p.id || String(Math.random()),
-            client_id: p.client_id,
-            client_name: p.client_name || clientMap.get(p.client_id) || 'Cliente Cadastrado',
-            amount: Number(p.amount) || 0,
-            paid_date: rawDate ? rawDate.split('T')[0] : '',
-            method: p.method || p.payment_method || 'PIX',
-            type: 'mensalidade',
-            notes: p.notes || p.description
-          });
+      paymentsRows.forEach((p: any) => {
+        const st = String(p.status || '').toLowerCase();
+        if (st === 'cancelado' || st === 'cancelled' || st === 'estornado') return;
+        const paidDateYmd = toLocalYMD(p.paid_date || p.created_at);
+        const dueDateYmd = toLocalYMD(p.due_date || p.previous_due_date);
+        unifiedPayments.push({
+          id: p.id || String(Math.random()),
+          client_id: p.client_id ? String(p.client_id) : undefined,
+          client_name: p.client_name || clientMap.get(p.client_id) || 'Cliente Cadastrado',
+          amount: Number(p.amount) || 0,
+          paid_date: paidDateYmd,
+          due_date: dueDateYmd || undefined,
+          ref_month: p.ref_month ? Number(p.ref_month) : undefined,
+          ref_year: p.ref_year ? Number(p.ref_year) : undefined,
+          method: p.method || p.payment_method || 'PIX',
+          type: 'mensalidade',
+          notes: p.notes || p.description
         });
-      }
+      });
 
-      if (jobsRes.data) {
-        jobsRes.data.forEach((job: any) => {
-          const isPaid = job.payment_status === 'paid' || job.status === 'completed';
-          const jobDate = job.paid_at || job.completed_at || job.scheduled_date || job.created_at;
-          if (isPaid && Number(job.price || job.total_price || 0) > 0) {
-            unifiedPayments.push({
-              id: `job_${job.id}`,
-              client_id: job.client_id,
-              client_name: job.client_name || clientMap.get(job.client_id) || 'Serviço Avulso',
-              amount: Number(job.price || job.total_price || 0),
-              paid_date: jobDate ? jobDate.split('T')[0] : '',
-              method: job.payment_method || 'PIX / Dinheiro',
-              type: 'avulso',
-              notes: job.title || job.description || 'Serviço Avulso'
-            });
-          }
-        });
-      }
+      jobsRows.forEach((job: any) => {
+        if (
+          String(job.client_name || '').startsWith('system_route_order') ||
+          String(job.title || '').startsWith('system_route_order')
+        ) {
+          return;
+        }
+        const statusLower = String(job.status || '').toLowerCase();
+        const payStatusLower = String(job.payment_status || '').toLowerCase();
+        const isPaidOrCompleted =
+          payStatusLower === 'paid' ||
+          payStatusLower === 'pago' ||
+          statusLower === 'completed' ||
+          statusLower === 'concluido' ||
+          statusLower === 'concluído' ||
+          statusLower === 'pago';
+        const amount = Number(job.price ?? job.total_price ?? 0);
+        const jobDate = toLocalYMD(
+          job.paid_at || job.completed_at || job.date || job.scheduled_date || job.updated_at || job.created_at
+        );
+        if (isPaidOrCompleted && amount > 0) {
+          const matchedClientId = resolveClientIdForJob(job);
+          unifiedPayments.push({
+            id: `job_${job.id}`,
+            client_id: matchedClientId,
+            client_name:
+              (matchedClientId ? clientMap.get(matchedClientId) : null) ||
+              job.client_name ||
+              job.title ||
+              'Serviço Avulso',
+            amount,
+            paid_date: jobDate,
+            method: job.payment_method || 'Avulso',
+            type: 'avulso',
+            notes: job.title || job.description || 'Serviço Avulso'
+          });
+        }
+      });
 
       setPayments(unifiedPayments);
     } catch (err) {
@@ -726,6 +872,349 @@ export default function ReportsPage() {
     );
   }, [monthExpenses, searchTerm]);
 
+  // --- LUCRO LÍQUIDO POR CLIENTE (no mês selecionado) ---
+  const clientProfitabilityData = useMemo(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    const visitsByClient = new Map<string, number>();
+    const durationStatsByClient = new Map<string, { totalMin: number; count: number }>();
+    let totalMonthVisits = 0;
+
+    allVisits.forEach((v) => {
+      if (!v.client_id) return;
+      if (v.status === 'cancelada') return;
+      // RoutesPage salva a data da rota (YYYY-MM-DD) em v.time e o timestamp em v.date
+      const visitYmd = v.time && /^\d{4}-\d{2}-\d{2}$/.test(String(v.time).trim())
+        ? String(v.time).trim()
+        : toLocalYMD(v.date);
+      if (!visitYmd || visitYmd.slice(0, 7) !== selectedMonth) return;
+      const cid = String(v.client_id);
+      visitsByClient.set(cid, (visitsByClient.get(cid) || 0) + 1);
+      totalMonthVisits += 1;
+
+      const timing = extractVisitTiming(v.location);
+      if (timing) {
+        const cur = durationStatsByClient.get(cid) || { totalMin: 0, count: 0 };
+        cur.totalMin += timing.durationMinutes;
+        cur.count += 1;
+        durationStatsByClient.set(cid, cur);
+      }
+    });
+
+    const activeClientsInMonth = allClients.filter((c) => isClientActiveInMonth(c, selectedMonth));
+    const parsedCustomCost = parseFloat(customCostOverride.replace(',', '.'));
+    const useCustomCost = Number.isFinite(parsedCustomCost) && parsedCustomCost > 0;
+    const autoCostPerClient =
+      activeClientsInMonth.length > 0 ? totalMonthExpenses / activeClientsInMonth.length : 0;
+    const autoCostPerVisit = totalMonthVisits > 0 ? totalMonthExpenses / totalMonthVisits : 0;
+
+    const rows = activeClientsInMonth.map((client) => {
+      const clientIdStr = String(client.id);
+      const clientMonthPayments = monthPayments.filter((p) => String(p.client_id || '') === clientIdStr);
+      const monthlyPaymentsList = clientMonthPayments.filter((p) => p.type === 'mensalidade');
+      const oneOffPaymentsList = clientMonthPayments.filter((p) => p.type === 'avulso');
+
+      const monthlyRevenue = monthlyPaymentsList.reduce((sum, p) => sum + p.amount, 0);
+      const oneOffRevenue = oneOffPaymentsList.reduce((sum, p) => sum + p.amount, 0);
+      const totalReceived = monthlyRevenue + oneOffRevenue;
+      const monthlyPaymentsCount = monthlyPaymentsList.length;
+      const oneOffCount = oneOffPaymentsList.length;
+
+      const monthlyFee = Number(client.monthly_price ?? client.monthly_fee ?? 0);
+      const visitsCount = visitsByClient.get(clientIdStr) || 0;
+      const durStat = durationStatsByClient.get(clientIdStr);
+      const avgCleaningMinutes = durStat && durStat.count > 0 ? Math.round(durStat.totalMin / durStat.count) : null;
+      const poolCount = Math.max(1, Number(client.pool_count || 1));
+
+      const allocatedCost =
+        costAllocationMode === 'per_client'
+          ? useCustomCost
+            ? parsedCustomCost
+            : autoCostPerClient
+          : useCustomCost
+          ? visitsCount * parsedCustomCost
+          : totalMonthVisits > 0
+          ? visitsCount * autoCostPerVisit
+          : autoCostPerClient;
+
+      const netProfit = totalReceived - allocatedCost;
+      const marginPct = totalReceived > 0 ? (netProfit / totalReceived) * 100 : allocatedCost > 0 ? -100 : 0;
+
+      // Situação real do vencimento do cliente (respeitando due_date real)
+      const actualDueObj = parseYMDToLocalMidnight(client.due_date);
+      const actualDueMonth = actualDueObj ? toLocalYMD(client.due_date).slice(0, 7) : '';
+      let paymentStatus: 'paid' | 'upcoming' | 'overdue' = 'upcoming';
+      if (
+        monthlyRevenue > 0 ||
+        (actualDueMonth && actualDueMonth > selectedMonth) ||
+        (monthlyFee <= 0 && totalReceived > 0)
+      ) {
+        paymentStatus = 'paid';
+      } else if (actualDueObj && actualDueObj.getTime() < today.getTime()) {
+        paymentStatus = 'overdue';
+      } else {
+        paymentStatus = 'upcoming';
+      }
+
+      return {
+        id: clientIdStr,
+        name: String(client.name || 'Cliente'),
+        phone: String(client.phone || ''),
+        poolCount,
+        monthlyFee,
+        monthlyRevenue,
+        monthlyPaymentsCount,
+        oneOffRevenue,
+        oneOffCount,
+        totalReceived,
+        visitsCount,
+        avgCleaningMinutes,
+        allocatedCost,
+        netProfit,
+        marginPct,
+        paymentStatus,
+      };
+    });
+
+    const totalNet = rows.reduce((s, r) => s + r.netProfit, 0);
+    const profitableCount = rows.filter((r) => r.netProfit > 0).length;
+    const alertCount = rows.filter((r) => r.netProfit <= 0).length;
+    const avgNet = rows.length > 0 ? totalNet / rows.length : 0;
+
+    const filtered = rows.filter((r) => {
+      if (!searchTerm.trim()) return true;
+      return r.name.toLowerCase().includes(searchTerm.toLowerCase());
+    });
+
+    filtered.sort((a, b) => {
+      if (profitSortBy === 'lowest_profit') return a.netProfit - b.netProfit;
+      if (profitSortBy === 'highest_profit') return b.netProfit - a.netProfit;
+      if (profitSortBy === 'highest_revenue') return b.totalReceived - a.totalReceived;
+      return b.visitsCount - a.visitsCount;
+    });
+
+    return {
+      rows: filtered,
+      totalClients: rows.length,
+      totalMonthVisits,
+      autoCostPerClient,
+      autoCostPerVisit,
+      effectiveCostUnit:
+        costAllocationMode === 'per_client'
+          ? useCustomCost
+            ? parsedCustomCost
+            : autoCostPerClient
+          : useCustomCost
+          ? parsedCustomCost
+          : autoCostPerVisit,
+      totalNet,
+      avgNet,
+      profitableCount,
+      alertCount,
+    };
+  }, [
+    allClients,
+    allVisits,
+    monthPayments,
+    totalMonthExpenses,
+    selectedMonth,
+    costAllocationMode,
+    customCostOverride,
+    profitSortBy,
+    searchTerm,
+    currentMonthKey
+  ]);
+
+  // --- FILA DE INADIMPLENTES (respeitando rigorosamente client.due_date real vs hoje) ---
+  const delinquencyData = useMemo(() => {
+    const [selYear, selMonth] = selectedMonth.split('-').map(Number);
+    const daysInSelectedMonth = new Date(selYear, selMonth, 0).getDate();
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    // Mapeia clientes que quitaram a competência do mês selecionado (por ref_month/ref_year, payment.due_date ou paid_date)
+    const settledForPastMonthIds = new Set<string>();
+    payments.forEach((p) => {
+      if (p.type !== 'mensalidade' || !p.client_id) return;
+      const cid = String(p.client_id);
+      if (p.due_date && p.due_date.startsWith(selectedMonth)) {
+        settledForPastMonthIds.add(cid);
+      } else if (p.ref_year === selYear && p.ref_month === selMonth) {
+        settledForPastMonthIds.add(cid);
+      } else if (p.paid_date && p.paid_date.startsWith(selectedMonth)) {
+        settledForPastMonthIds.add(cid);
+      }
+    });
+
+    const unpaidRows: Array<{
+      id: string;
+      name: string;
+      phone: string;
+      amount: number;
+      dueDateStr: string;
+      daysOverdue: number;
+      overdueInstallments: number;
+      severity: 'critical' | 'warning' | 'recent' | 'upcoming';
+    }> = [];
+
+    allClients.forEach((client) => {
+      if (!isClientActiveInMonth(client, selectedMonth)) return;
+      const monthlyFee = Number(client.monthly_price ?? client.monthly_fee ?? 0);
+      const extraAmount = Number(client.extra_amount || 0);
+      if (monthlyFee <= 0) return;
+
+      const clientIdStr = String(client.id);
+      const actualDueObj = parseYMDToLocalMidnight(client.due_date);
+      const actualDueYmd = actualDueObj ? toLocalYMD(client.due_date) : '';
+      const actualDueMonth = actualDueYmd ? actualDueYmd.slice(0, 7) : '';
+
+      // Se a próxima data de vencimento do cliente já está em mês POSTERIOR ao mês selecionado,
+      // ele já quitou (ou ainda não iniciou cobrança neste mês) — nunca está em atraso nem em aberto!
+      if (actualDueMonth && actualDueMonth > selectedMonth) {
+        return;
+      }
+
+      if (selectedMonth >= currentMonthKey) {
+        // Mês atual ou futuro: a fonte oficial de vencimento é client.due_date (igual ao Billing/Dashboard)
+        if (!actualDueObj || !actualDueYmd) return;
+
+        const diffDays = Math.round((today.getTime() - actualDueObj.getTime()) / (1000 * 60 * 60 * 24));
+        const [dY, dM, dD] = actualDueYmd.split('-').map(Number);
+        const dueDateStr = `${String(dD).padStart(2, '0')}/${String(dM).padStart(2, '0')}/${dY}`;
+
+        let overdueInstallments = 0;
+        if (diffDays > 0) {
+          // Conta quantas parcelas mensais já venceram até ontem (mesma regra do Billing)
+          const baseDay = Number(client.base_due_day || dD || 1);
+          let cursorStr = actualDueYmd;
+          for (let iter = 0; iter < 24; iter++) {
+            const cursorObj = parseYMDToLocalMidnight(cursorStr);
+            if (!cursorObj || cursorObj.getTime() >= today.getTime()) break;
+            overdueInstallments++;
+            cursorStr = calculateNextDueDateHelper(cursorStr, baseDay);
+          }
+          overdueInstallments = Math.max(1, overdueInstallments);
+        }
+
+        const totalAmount =
+          diffDays > 0
+            ? monthlyFee * overdueInstallments + extraAmount
+            : monthlyFee + extraAmount;
+
+        const severity: 'critical' | 'warning' | 'recent' | 'upcoming' =
+          diffDays >= 15
+            ? 'critical'
+            : diffDays >= 5
+            ? 'warning'
+            : diffDays >= 1
+            ? 'recent'
+            : 'upcoming';
+
+        unpaidRows.push({
+          id: clientIdStr,
+          name: String(client.name || 'Cliente'),
+          phone: String(client.phone || ''),
+          amount: totalAmount,
+          dueDateStr,
+          daysOverdue: diffDays,
+          overdueInstallments,
+          severity,
+        });
+      } else {
+        // Mês passado: se já houve pagamento para esta competência ou o due_date avançou, está quitado
+        if (settledForPastMonthIds.has(clientIdStr)) return;
+
+        let dueDateObj: Date | null = null;
+        if (actualDueObj && actualDueMonth === selectedMonth) {
+          dueDateObj = actualDueObj;
+        } else {
+          const baseDay =
+            Number(client.base_due_day || client.due_day || 0) ||
+            (actualDueYmd ? parseInt(actualDueYmd.split('-')[2], 10) : 0) ||
+            10;
+          const clampedDay = Math.min(Math.max(1, baseDay), daysInSelectedMonth);
+          dueDateObj = new Date(selYear, selMonth - 1, clampedDay);
+          dueDateObj.setHours(0, 0, 0, 0);
+        }
+
+        const diffDays = Math.round((today.getTime() - dueDateObj.getTime()) / (1000 * 60 * 60 * 24));
+        const dueDateStr = `${String(dueDateObj.getDate()).padStart(2, '0')}/${String(dueDateObj.getMonth() + 1).padStart(2, '0')}/${dueDateObj.getFullYear()}`;
+        const severity: 'critical' | 'warning' | 'recent' | 'upcoming' =
+          diffDays >= 15
+            ? 'critical'
+            : diffDays >= 5
+            ? 'warning'
+            : diffDays >= 1
+            ? 'recent'
+            : 'upcoming';
+
+        unpaidRows.push({
+          id: clientIdStr,
+          name: String(client.name || 'Cliente'),
+          phone: String(client.phone || ''),
+          amount: monthlyFee,
+          dueDateStr,
+          daysOverdue: diffDays,
+          overdueInstallments: diffDays > 0 ? 1 : 0,
+          severity,
+        });
+      }
+    });
+
+    const overdueOnly = unpaidRows.filter((r) => r.daysOverdue > 0);
+    const totalOverdueAmount = overdueOnly.reduce((s, r) => s + r.amount, 0);
+    const totalUnpaidAmount = unpaidRows.reduce((s, r) => s + r.amount, 0);
+    const maxOverdueDays = overdueOnly.reduce((max, r) => Math.max(max, r.daysOverdue), 0);
+    const delinquencyRate =
+      monthContractStats.contractTarget > 0
+        ? (totalOverdueAmount / monthContractStats.contractTarget) * 100
+        : 0;
+
+    const baseList = delinquencyFilter === 'overdue' ? overdueOnly : unpaidRows;
+    const filtered = baseList
+      .filter((r) => {
+        if (!searchTerm.trim()) return true;
+        const q = searchTerm.toLowerCase();
+        return r.name.toLowerCase().includes(q) || r.phone.includes(q);
+      })
+      .sort((a, b) => b.daysOverdue - a.daysOverdue || b.amount - a.amount);
+
+    return {
+      rows: filtered,
+      overdueCount: overdueOnly.length,
+      unpaidCount: unpaidRows.length,
+      totalOverdueAmount,
+      totalUnpaidAmount,
+      maxOverdueDays,
+      delinquencyRate,
+    };
+  }, [allClients, payments, selectedMonth, monthContractStats.contractTarget, delinquencyFilter, searchTerm, currentMonthKey]);
+
+  const handleQuickChargeWhatsApp = (row: { name: string; phone: string; amount: number; dueDateStr: string; daysOverdue: number }) => {
+    const cleanPhone = (row.phone || '').replace(/\D/g, '');
+    const companyName = (userProfile?.whatsappSettings as any)?.companyName || 'nossa equipe';
+    const monthLabel = getMonthFormattedName();
+    let msg =
+      `Olá ${row.name.split(' ')[0]}, tudo bem?\n\n` +
+      `Passando para lembrar sobre a mensalidade de *${monthLabel}* (${companyName}), com vencimento em *${row.dueDateStr}* no valor de *${formatCurrency(row.amount)}*.`;
+    if (adminPixInfo.pixKey) {
+      msg += `\n\nChave PIX: ${adminPixInfo.pixKey}`;
+      if (adminPixInfo.pixReceiverName) {
+        msg += `\nFavorecido: ${adminPixInfo.pixReceiverName}`;
+      }
+    }
+    msg += `\n\nCaso já tenha realizado o pagamento, por favor desconsidere esta mensagem e nos envie o comprovante. Obrigado!`;
+
+    const encoded = encodeURIComponent(msg);
+    if (cleanPhone) {
+      const full = cleanPhone.length <= 11 ? `55${cleanPhone}` : cleanPhone;
+      window.open(`https://api.whatsapp.com/send?phone=${full}&text=${encoded}`, '_blank', 'noopener,noreferrer');
+    } else {
+      window.open(`https://api.whatsapp.com/send?text=${encoded}`, '_blank', 'noopener,noreferrer');
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto space-y-4 sm:space-y-6 pb-24 overflow-x-hidden animate-in fade-in duration-300">
       
@@ -896,11 +1385,11 @@ export default function ReportsPage() {
         </div>
       </div>
 
-      {/* NAVEGAÇÃO POR ABAS 100% RESPONSIVA (SEM TRANSBORDAMENTO) */}
-      <div className="bg-[#EFEBF7] p-1 rounded-xl border border-[#E6E2F0] flex items-center gap-1 w-full overflow-hidden">
+      {/* NAVEGAÇÃO POR ABAS 100% RESPONSIVA */}
+      <div className="bg-[#EFEBF7] p-1 rounded-xl border border-[#E6E2F0] grid grid-cols-2 sm:grid-cols-5 gap-1 w-full">
         <button
           onClick={() => setActiveTab('overview')}
-          className={`flex-1 py-2 px-1 sm:px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
+          className={`py-2 px-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
             activeTab === 'overview'
               ? 'bg-[#6B21A8] text-white shadow-xs'
               : 'text-[#6B6782] hover:text-[#1E1B2E] hover:bg-white/60'
@@ -911,8 +1400,34 @@ export default function ReportsPage() {
         </button>
 
         <button
+          onClick={() => setActiveTab('profitability')}
+          className={`py-2 px-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
+            activeTab === 'profitability'
+              ? 'bg-[#6B21A8] text-white shadow-xs'
+              : 'text-[#6B6782] hover:text-[#1E1B2E] hover:bg-white/60'
+          }`}
+        >
+          <Users size={14} className={activeTab === 'profitability' ? 'text-white' : 'text-[#6B21A8]'} />
+          <span className="truncate">Lucro / Cliente</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('delinquency')}
+          className={`py-2 px-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
+            activeTab === 'delinquency'
+              ? 'bg-rose-600 text-white shadow-xs'
+              : 'text-[#6B6782] hover:text-[#1E1B2E] hover:bg-white/60'
+          }`}
+        >
+          <AlertTriangle size={14} className={activeTab === 'delinquency' ? 'text-white' : 'text-rose-600'} />
+          <span className="truncate">
+            Inadimplentes{delinquencyData.overdueCount > 0 ? ` (${delinquencyData.overdueCount})` : ''}
+          </span>
+        </button>
+
+        <button
           onClick={() => setActiveTab('revenues')}
-          className={`flex-1 py-2 px-1 sm:px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
+          className={`py-2 px-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
             activeTab === 'revenues'
               ? 'bg-[#6B21A8] text-white shadow-xs'
               : 'text-[#6B6782] hover:text-[#1E1B2E] hover:bg-white/60'
@@ -924,7 +1439,7 @@ export default function ReportsPage() {
 
         <button
           onClick={() => setActiveTab('expenses')}
-          className={`flex-1 py-2 px-1 sm:px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
+          className={`col-span-2 sm:col-span-1 py-2 px-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer truncate ${
             activeTab === 'expenses'
               ? 'bg-[#6B21A8] text-white shadow-xs'
               : 'text-[#6B6782] hover:text-[#1E1B2E] hover:bg-white/60'
@@ -1207,6 +1722,401 @@ export default function ReportsPage() {
                         </tr>
                       );
                     })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ABA: LUCRO LÍQUIDO POR CLIENTE */}
+      {activeTab === 'profitability' && (
+        <div className="space-y-4">
+          {/* KPIs de Rentabilidade por Cliente */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white border border-[#E6E2F0] rounded-2xl p-4 shadow-xs">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#6B6782]">Lucro Médio / Cliente</p>
+              <p className={`text-xl font-black mt-1 tabular-nums ${clientProfitabilityData.avgNet >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+                {formatCurrency(clientProfitabilityData.avgNet)}
+              </p>
+              <p className="text-[11px] text-[#6B6782] mt-0.5">
+                {clientProfitabilityData.totalClients} cliente(s) ativo(s) no mês
+              </p>
+            </div>
+
+            <div className="bg-white border border-[#E6E2F0] rounded-2xl p-4 shadow-xs">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#6B6782]">
+                {costAllocationMode === 'per_client' ? 'Custo Estimado / Cliente' : 'Custo Médio / Visita'}
+              </p>
+              <p className="text-xl font-black text-[#1E1B2E] mt-1 tabular-nums">
+                {formatCurrency(clientProfitabilityData.effectiveCostUnit)}
+              </p>
+              <p className="text-[11px] text-[#6B6782] mt-0.5">
+                {customCostOverride
+                  ? 'Valor manual informado'
+                  : costAllocationMode === 'per_client'
+                  ? `Despesas ÷ ${clientProfitabilityData.totalClients} cliente(s)`
+                  : `${clientProfitabilityData.totalMonthVisits} visita(s) registradas`}
+              </p>
+            </div>
+
+            <div className="bg-white border border-emerald-200 rounded-2xl p-4 shadow-xs">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Clientes Lucrativos</p>
+              <p className="text-xl font-black text-emerald-700 mt-1 tabular-nums">
+                {clientProfitabilityData.profitableCount}
+              </p>
+              <p className="text-[11px] text-emerald-700/80 mt-0.5">Com resultado líquido positivo</p>
+            </div>
+
+            <div className="bg-white border border-rose-200 rounded-2xl p-4 shadow-xs">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-rose-700">Em Alerta / Prejuízo</p>
+              <p className="text-xl font-black text-rose-600 mt-1 tabular-nums">
+                {clientProfitabilityData.alertCount}
+              </p>
+              <p className="text-[11px] text-rose-700/80 mt-0.5">Sem receita ou custo alto no mês</p>
+            </div>
+          </div>
+
+          {/* Barra de controles: busca, modo de rateio, custo manual opcional e ordenação */}
+          <div className="bg-white p-3.5 rounded-2xl border border-[#E6E2F0] shadow-xs flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+            <div className="relative flex-1">
+              <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Buscar cliente no ranking de lucro..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full pl-9 pr-4 py-2 bg-[#FAF9FC] border border-[#DDD6EB] rounded-xl text-xs sm:text-sm text-[#1E1B2E] placeholder-[#948FA8] focus:outline-none focus:bg-white focus:border-[#6B21A8]"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={costAllocationMode}
+                onChange={(e) => {
+                  setCostAllocationMode(e.target.value as 'per_client' | 'per_visit');
+                  setCustomCostOverride('');
+                }}
+                className="text-xs font-semibold bg-[#FAF9FC] border border-[#DDD6EB] rounded-xl px-3 py-2 text-[#1E1B2E] focus:outline-none focus:border-[#6B21A8]"
+              >
+                <option value="per_client">Rateio: Custo ÷ Clientes (Padrão)</option>
+                <option value="per_visit">Rateio: Custo por Visita</option>
+              </select>
+
+              <div className="flex items-center gap-1.5 bg-[#FAF9FC] border border-[#DDD6EB] rounded-xl px-3 py-1.5">
+                <span className="text-[11px] font-semibold text-[#6B6782] whitespace-nowrap">
+                  {costAllocationMode === 'per_client' ? 'Custo/cliente:' : 'Custo/visita:'}
+                </span>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  placeholder={
+                    (costAllocationMode === 'per_client'
+                      ? clientProfitabilityData.autoCostPerClient
+                      : clientProfitabilityData.autoCostPerVisit) > 0
+                      ? (costAllocationMode === 'per_client'
+                          ? clientProfitabilityData.autoCostPerClient
+                          : clientProfitabilityData.autoCostPerVisit
+                        ).toFixed(0)
+                      : 'Auto'
+                  }
+                  value={customCostOverride}
+                  onChange={(e) => setCustomCostOverride(e.target.value)}
+                  className="w-20 text-xs font-bold text-[#1E1B2E] bg-white border border-[#DDD6EB] rounded-lg px-2 py-1 focus:outline-none focus:border-[#6B21A8] font-mono"
+                />
+              </div>
+
+              <select
+                value={profitSortBy}
+                onChange={(e) => setProfitSortBy(e.target.value as any)}
+                className="text-xs font-semibold bg-[#FAF9FC] border border-[#DDD6EB] rounded-xl px-3 py-2 text-[#1E1B2E] focus:outline-none focus:border-[#6B21A8]"
+              >
+                <option value="lowest_profit">Ordenar: Menor lucro (alerta)</option>
+                <option value="highest_profit">Ordenar: Maior lucro</option>
+                <option value="highest_revenue">Ordenar: Maior receita</option>
+                <option value="most_visits">Ordenar: Mais visitas</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="bg-white border border-[#E6E2F0] rounded-2xl shadow-xs overflow-hidden">
+            {clientProfitabilityData.rows.length === 0 ? (
+              <div className="p-10 text-center space-y-2">
+                <Users size={28} className="mx-auto text-slate-400" />
+                <h4 className="font-bold text-slate-800 text-sm">Nenhum cliente encontrado neste período</h4>
+                <p className="text-xs text-slate-500">Altere o mês ou limpe o filtro de busca.</p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs sm:text-sm text-slate-700">
+                  <thead className="bg-[#FAF9FC] text-[10px] sm:text-[11px] uppercase tracking-wider text-[#6B6782] font-bold border-b border-[#EFEBF7]">
+                    <tr>
+                      <th className="py-3 px-3.5">Cliente</th>
+                      <th className="py-3 px-3 text-center">Visitas</th>
+                      <th className="py-3 px-3 text-right">Receita no Mês</th>
+                      <th className="py-3 px-3 text-right">Custo Estimado</th>
+                      <th className="py-3 px-3 text-right">Lucro Líquido</th>
+                      <th className="py-3 px-3 text-right">Margem</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EFEBF7]">
+                    {clientProfitabilityData.rows.map((row) => (
+                      <tr key={row.id} className="hover:bg-[#FAF9FC] transition-colors">
+                        <td className="py-3 px-3.5">
+                          <div className="font-bold text-[#1E1B2E] flex items-center gap-1.5">
+                            <span>{row.name}</span>
+                            {row.poolCount > 1 && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#F3E8FF] text-[#6B21A8]">
+                                {row.poolCount} pisc.
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-[#6B6782] flex items-center gap-2 mt-0.5">
+                            <span>Mensalidade: {formatCurrency(row.monthlyFee)}</span>
+                            <span
+                              className={`font-bold ${
+                                row.paymentStatus === 'paid'
+                                  ? 'text-emerald-600'
+                                  : row.paymentStatus === 'overdue'
+                                  ? 'text-rose-600'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              {row.paymentStatus === 'paid'
+                                ? '· Pago'
+                                : row.paymentStatus === 'overdue'
+                                ? '· Em atraso'
+                                : '· A vencer'}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 text-center font-bold tabular-nums text-[#1E1B2E]">
+                          <div>{row.visitsCount}</div>
+                          {row.avgCleaningMinutes !== null && (
+                            <span
+                              className="block text-[10px] font-semibold text-emerald-700 whitespace-nowrap"
+                              title="Tempo médio de limpeza medido por GPS"
+                            >
+                              ~{formatCleaningDuration(row.avgCleaningMinutes)}/vis.
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right font-bold tabular-nums text-emerald-700 whitespace-nowrap">
+                          {formatCurrency(row.totalReceived)}
+                          {row.monthlyPaymentsCount > 1 && (
+                            <span className="block text-[10px] font-semibold text-emerald-700/80">
+                              ({row.monthlyPaymentsCount} mensalidades)
+                            </span>
+                          )}
+                          {row.oneOffRevenue > 0 && (
+                            <span className="block text-[10px] font-medium text-[#6B6782]">
+                              (+{formatCurrency(row.oneOffRevenue)} avulso{row.oneOffCount > 1 ? ` · ${row.oneOffCount}x` : ''})
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right font-semibold tabular-nums text-rose-600 whitespace-nowrap">
+                          - {formatCurrency(row.allocatedCost)}
+                        </td>
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          <span className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-black tabular-nums ${
+                            row.netProfit > 0
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : row.netProfit < 0
+                              ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}>
+                            {formatCurrency(row.netProfit)}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 text-right font-bold tabular-nums whitespace-nowrap">
+                          <span className={row.marginPct >= 40 ? 'text-emerald-700' : row.marginPct > 0 ? 'text-amber-700' : 'text-rose-600'}>
+                            {row.totalReceived > 0 ? `${row.marginPct.toFixed(0)}%` : '0%'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+          <p className="text-[11px] text-[#6B6782] px-1">
+            * Por padrão, o custo estimado divide o total de despesas do mês pela quantidade de clientes ativos no período. A receita no mês soma todas as mensalidades e serviços avulsos pagos/concluídos para cada cliente no mês. O limite de retenção do histórico de visitas foi ampliado de 3 para 60 visitas por cliente a partir de agora (visitas antigas já removidas anteriormente não aparecem retroativamente).
+          </p>
+        </div>
+      )}
+
+      {/* ABA: FILA DE INADIMPLENTES */}
+      {activeTab === 'delinquency' && (
+        <div className="space-y-4">
+          {/* KPIs da Inadimplência */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white border border-rose-200 rounded-2xl p-4 shadow-xs">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-rose-700">Total em Atraso</p>
+              <p className="text-xl font-black text-rose-600 mt-1 tabular-nums">
+                {formatCurrency(delinquencyData.totalOverdueAmount)}
+              </p>
+              <p className="text-[11px] text-rose-700/80 mt-0.5">
+                {delinquencyData.overdueCount} cliente(s) vencido(s)
+              </p>
+            </div>
+
+            <div className="bg-white border border-amber-200 rounded-2xl p-4 shadow-xs">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-amber-800">Total em Aberto no Mês</p>
+              <p className="text-xl font-black text-amber-700 mt-1 tabular-nums">
+                {formatCurrency(delinquencyData.totalUnpaidAmount)}
+              </p>
+              <p className="text-[11px] text-amber-800/80 mt-0.5">
+                {delinquencyData.unpaidCount} mensalidade(s) não paga(s)
+              </p>
+            </div>
+
+            <div className="bg-white border border-[#E6E2F0] rounded-2xl p-4 shadow-xs">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#6B6782]">Taxa de Inadimplência</p>
+              <p className={`text-xl font-black mt-1 tabular-nums ${
+                delinquencyData.delinquencyRate > 15 ? 'text-rose-600' : delinquencyData.delinquencyRate > 5 ? 'text-amber-700' : 'text-emerald-700'
+              }`}>
+                {delinquencyData.delinquencyRate.toFixed(1)}%
+              </p>
+              <p className="text-[11px] text-[#6B6782] mt-0.5">Sobre a meta contratual do mês</p>
+            </div>
+
+            <div className="bg-white border border-[#E6E2F0] rounded-2xl p-4 shadow-xs">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#6B6782]">Maior Atraso</p>
+              <p className="text-xl font-black text-[#1E1B2E] mt-1 tabular-nums">
+                {delinquencyData.maxOverdueDays} dia{delinquencyData.maxOverdueDays !== 1 ? 's' : ''}
+              </p>
+              <p className="text-[11px] text-[#6B6782] mt-0.5">Prioridade máxima de cobrança</p>
+            </div>
+          </div>
+
+          {/* Barra de filtro da Fila */}
+          <div className="bg-white p-3.5 rounded-2xl border border-[#E6E2F0] shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+            <div className="relative flex-1">
+              <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Buscar cliente na fila de inadimplentes..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full pl-9 pr-4 py-2 bg-[#FAF9FC] border border-[#DDD6EB] rounded-xl text-xs sm:text-sm text-[#1E1B2E] placeholder-[#948FA8] focus:outline-none focus:bg-white focus:border-rose-500"
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="bg-[#FAF9FC] p-1 rounded-xl border border-[#DDD6EB] flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setDelinquencyFilter('overdue')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    delinquencyFilter === 'overdue'
+                      ? 'bg-rose-600 text-white'
+                      : 'text-[#6B6782] hover:text-[#1E1B2E]'
+                  }`}
+                >
+                  Atrasados ({delinquencyData.overdueCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDelinquencyFilter('all_unpaid')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    delinquencyFilter === 'all_unpaid'
+                      ? 'bg-[#6B21A8] text-white'
+                      : 'text-[#6B6782] hover:text-[#1E1B2E]'
+                  }`}
+                >
+                  Todos em Aberto ({delinquencyData.unpaidCount})
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => navigate('/billing')}
+                className="px-3 py-2 rounded-xl bg-[#F5F0FF] hover:bg-[#EDE9FE] text-[#5B21B6] border border-[#DDD6EB] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <DollarSign size={14} />
+                Ir para Cobranças
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-white border border-[#E6E2F0] rounded-2xl shadow-xs overflow-hidden">
+            {delinquencyData.rows.length === 0 ? (
+              <div className="p-10 text-center space-y-2">
+                <CheckCircle2 size={32} className="mx-auto text-emerald-500" />
+                <h4 className="font-bold text-slate-800 text-sm">
+                  {delinquencyFilter === 'overdue'
+                    ? 'Nenhum cliente inadimplente neste período!'
+                    : 'Todas as mensalidades deste mês foram quitadas!'}
+                </h4>
+                <p className="text-xs text-slate-500">Sua carteira está em dia para o mês selecionado.</p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs sm:text-sm text-slate-700">
+                  <thead className="bg-[#FAF9FC] text-[10px] sm:text-[11px] uppercase tracking-wider text-[#6B6782] font-bold border-b border-[#EFEBF7]">
+                    <tr>
+                      <th className="py-3 px-3.5">Cliente</th>
+                      <th className="py-3 px-3">Vencimento</th>
+                      <th className="py-3 px-3 text-center">Situação</th>
+                      <th className="py-3 px-3 text-right">Valor em Aberto</th>
+                      <th className="py-3 px-3.5 text-right">Ação Rápida</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EFEBF7]">
+                    {delinquencyData.rows.map((row) => (
+                      <tr key={row.id} className="hover:bg-[#FAF9FC] transition-colors">
+                        <td className="py-3 px-3.5">
+                          <p className="font-bold text-[#1E1B2E]">{row.name}</p>
+                          {row.phone && <p className="text-[11px] text-[#6B6782]">{row.phone}</p>}
+                        </td>
+                        <td className="py-3 px-3 text-xs font-semibold text-[#1E1B2E] whitespace-nowrap">
+                          <div>{row.dueDateStr}</div>
+                          {row.overdueInstallments > 1 && (
+                            <span className="block text-[10px] font-bold text-rose-600">
+                              {row.overdueInstallments} parcelas em atraso
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-center whitespace-nowrap">
+                          {row.severity === 'critical' && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800">
+                              <AlertCircle size={12} /> {row.daysOverdue}d atraso · Crítico
+                            </span>
+                          )}
+                          {row.severity === 'warning' && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">
+                              <Clock size={12} /> {row.daysOverdue}d atraso
+                            </span>
+                          )}
+                          {row.severity === 'recent' && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-orange-100 text-orange-800">
+                              <Clock size={12} /> {row.daysOverdue}d atraso
+                            </span>
+                          )}
+                          {row.severity === 'upcoming' && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600">
+                              {row.daysOverdue === 0 ? 'Vence hoje' : `Vence em ${Math.abs(row.daysOverdue)}d`}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right font-black text-rose-600 tabular-nums whitespace-nowrap">
+                          {formatCurrency(row.amount)}
+                        </td>
+                        <td className="py-3 px-3.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => handleQuickChargeWhatsApp(row)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                          >
+                            <MessageCircle size={13} />
+                            Cobrar WhatsApp
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>

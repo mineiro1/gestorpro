@@ -1,0 +1,84 @@
+id,nome,email,cargo,ativo,ultimo_login,sessoes_ativas,ultimo_celular
+698dfcdd-7c91-4df5-aaee-eae9e67f15ae,Renivaldo Servin dos Santos,servincg@gmail.com,admin,true,2026-12-28 18:04:21.265269+00,8,2026-12-28 20:56:39.388+00
+26898d57-e4b5-4b14-9679-bef8fda30490,Rossana Gemeli Roncato Carloto,556793336641@gestaopro.com,client,true,2026-12-16 15:49:18.455517+00,1,2026-12-16 15:56:13.854+00
+7d247723-aafc-4c8c-a782-06e266df093f,"Andre Borges Advocacia ",556792461601@gestaopro.com,client,true,2026-12-14 12:45:36.222352+00,1,null
+beb63f87-532f-4bf0-8a7f-47a05dc441ef,"William Xavier ",556799568429@gestaopro.com,client,true,2026-12-09 21:24:22.547714+00,1,null
+f89590f1-294c-4949-bfa6-b2321cfc0c17,Sueli Aparecida Monteiro Medeiros,556781141954@gestaopro.com,client,true,2026-12-09 21:17:31.779821+00,1,null
+174e8f0e-8d1f-4ad7-b48d-dfaad28bfd51,Simone Dolfini Martins,556799228081@gestaopro.com,client,true,2026-12-09 21:15:52.926233+00,1,null
+e0d16c94-d994-4884-8ec6-b7e2723381c9,Sidnei Guerreiro da Silva,556792916536@gestaopro.com,client,true,2026-12-09 21:10:34.359845+00,1,null
+f2e80c10-4328-46b9-80a7-d97c2577c9d2,Rodrigo Subtil Cavalcante,556799185231@gestaopro.com,client,true,2026-12-09 21:08:27.492131+00,1,null
+6706b629-c8dc-4689-8a1e-c066925bcb83,Roberto de Almeida Lastoria,556799882002@gestaopro.com,client,true,2026-12-09 21:06:12.479953+00,1,null
+7779b547-e472-43a9-b950-98733bb85dc3,Renato Moretti Martins,556799227070@gestaopro.com,client,true,2026-12-09 21:05:02.246226+00,1,null
+d608c3f3-db40-4055-a407-216cef9cc790,Ramao Adeilton Arruda Dos Santos,556796433289@gestaopro.com,client,true,2026-12-09 21:04:06.935126+00,1,null
+fdc23953-174f-4304-8c99-c22ae28c97e6,"Mirian Maciel Pereira Rodrigues ",556791414443@gestaopro.com,client,true,2026-12-09 20:58:22.442293+00,1,null
+37615777-f0e2-48e7-b133-6c44ed2639fe,Milene Falleiros Pires,556782073366@gestaopro.com,client,true,2026-12-09 20:56:59.647031+00,1,null
+4f81e529-88d3-452a-9833-fa1d074597e7,Marilene Esteves Santini,556799813574@gestaopro.com,client,true,2026-12-09 20:55:46.650706+00,1,null
+ff4604ec-ede1-46e9-84e9-7211a146c304,Maria Betania Pereira de Moura,556792411311@gestaopro.com,client,true,2026-12-09 20:54:22.851072+00,1,null
+e6d3ded5-a87a-4328-a44a-730c2053c052,Marcio Padilha de Souza,556792326039@gestaopro.com,client,true,2026-12-09 20:52:28.128915+00,1,null
+16aed053-448b-4d4d-bc05-4b685e2647be,Luis Alberto Rodrigues Guimarães,556799781899@gestaopro.com,client,true,2026-12-09 20:46:43.291331+00,1,null
+c193dd0f-1124-44ad-8851-c588b71aa369,Luigi Sergio Gomes Zampieri,556792363884@gestaopro.com,client,true,2026-12-09 20:41:22.011046+00,1,null
+bfb49b5b-9883-4ce2-9433-c4523bff4755,Lidia Maria Curvo de Almeida Lastoria,556799511025@gestaopro.com,client,true,2026-12-09 20:32:54.168317+00,1,null
+7310c742-46bd-410e-9b8e-4460b362e1e5,Ketyssuele Nabhan da Silva Carreira,556799468301@gestaopro.com,client,true,2026-12-09 20:30:56.254619+00,1,null
+f6544e45-6f3e-4308-af3d-0cb2d1b00166,"Juliano Ramires De Assis ",556792059902@gestaopro.com,client,true,2026-12-09 20:30:09.175389+00,1,null
+9a95b2d0-887c-480c-bf1a-633c7fc1e06b,Fernando Jorge Manvailer Esgaib,556781114400@gestaopro.com,client,true,2026-12-09 20:12:15.479084+00,1,null
+8757d515-43eb-48d9-98e0-17d22cafe643,Eduardo Teruya,556792198350@gestaopro.com,client,true,2026-12-09 20:06:27.657444+00,1,null
+82986842-9db3-44a5-9b2a-435b824b5557,Marcelino da Costa Mendes,556799339751@gestaopro.com,client,true,2026-12-09 20:05:25.093891+00,1,null
+cf26b95a-239b-4e13-bcea-405a8ed9d01f,Valtair Soler da Silva,556781828100@gestaopro.com,client,true,2026-12-09 19:55:18.105127+00,1,null
+f7ba5af3-dbe2-42db-a477-d94f5dab570b,Nelson Freitas Ferreira,556792494739@gestaopro.com,client,true,2026-12-09 19:53:05.795973+00,1,null
+81bb13fb-c0de-48c6-ad01-3019e9b48026,Renivaldo,67992499469@gestaopro.com,employee,true,2026-12-09 02:09:47.401116+00,1,2026-12-09 13:50:13.472+00
+d035458c-f1ae-42c2-978c-bd4275cf67ab,Eloir dos Santos Leite,556791268873@gestaopro.com,client,true,2026-12-07 14:41:45.46027+00,1,null
+20c1204b-2e46-4d62-86ad-ea5847ef0e0e,Gabriel Ramos de Melo,553184626997@gestaopro.com,client,true,2026-12-06 18:35:59.655569+00,1,null
+4847ffb5-4ffb-40e7-a35c-53e777be8517,Sidnei Enriqui da Silva,551996950305@gestaopro.com,client,true,2026-12-03 12:20:49.945086+00,1,null
+2fb7eeed-57cc-413b-a3ff-eb0dad3a64bc,Eleilson De Arruda Azevedo Leite,67992703808@gestaopro.com,client,true,2026-11-13 18:11:54.573968+00,1,null
+a6350690-1022-4071-84a2-38cf3d8aa26f,Ramao,67996433289@gestaopro.com,client,true,2026-11-09 13:19:48.450961+00,4,null
+e7e96eb8-baeb-4e5f-bb40-cbb6b8dc29d3,Mauricio Nogueira Meireles *,556792145684@gestaopro.com,client,true,2026-11-01 03:17:14.416981+00,1,null
+8c38b27e-681e-47cb-b492-69fd495d0639,Luan,6792126280@gestaopro.com,employee,true,2026-10-27 04:25:16.90803+00,4,2026-12-28 17:36:29.58+00
+3c20a37c-5a5d-465a-8a12-0f0270c9b7b6,Gabriel Antunes Pinto,67993118814@gestaopro.com,client,true,2026-10-18 23:07:00.297443+00,1,null
+422218f7-d7cf-4e61-b193-264a5d788df6,Eliana Thainá Adriele da Silva Duarte,556792748931@gestaopro.com,client,true,2026-10-17 13:21:46.364653+00,1,null
+59f23d03-f4f8-43f0-a579-8131cd14e2d7,Antonio Joao Mendes Ribeiro (Marcelino da Costa Mendes),6799339751@gestaopro.com,client,true,2026-10-14 23:47:54.196118+00,2,null
+c06d8582-38fd-49b9-906a-6d50424cde60,Amor,55679214-0075@gestaopro.com,client,true,2026-09-28 03:24:36.868782+00,1,null
+0cd083d5-dc76-4248-be16-0eaf361e1a73,teste,067991907236@gestaopro.com,admin,true,2026-09-27 23:16:53.699519+00,3,null
+f1a02990-9a86-47de-890b-5dd6172ddfd8,null,6791381400@gestaopro.com,null,null,2026-09-17 11:19:38.243559+00,1,null
+505056f5-458b-46a4-9f43-bd7c8c5a0e58,Khadrya (Nadia Mahmud Muhd Gharyb),67992504148@gestaopro.com,client,true,2026-09-07 21:19:55.586522+00,2,null
+a11a2ba9-add2-4ca1-9d08-1b0147a374b3,Valtair Soler da Silva,67981828100@gestaopro.com,client,true,2026-09-07 17:53:54.691103+00,2,null
+32c86d20-f3ed-426a-93e5-475205eaef6a,outro teste,67995632541@gestaopro.com,admin,true,2026-09-07 00:15:30.901936+00,0,null
+3ee3a96c-157a-4063-8e11-492341f51f88,Mauricio Nogueira Meireles,67992145684@gestaopro.com,client,true,2026-09-03 23:02:12.017279+00,3,null
+9e69a63c-67e5-47bb-97b0-4c82c206bfb5,Luis Alberto Rodrigues Guimarães,67999781899@gestaopro.com,client,true,2026-09-03 17:36:56.731534+00,1,null
+935894eb-7b28-46aa-b071-4f157cb0e52c,"Edson ",556793216000@gestaopro.com,client,true,2026-09-01 01:05:44.113027+00,1,null
+c088a9a4-e843-448b-ac77-69bdfea2484f,"Jovenal ",556792646680@gestaopro.com,client,true,2026-09-01 01:04:17.037549+00,1,null
+e9cd0e04-4822-4e0f-b2c7-a179c5af13d6,"José Eduardo ",556791999199@gestaopro.com,client,true,2026-09-01 01:02:51.768758+00,1,null
+1e277e8e-9085-4cb3-8e7f-08077a58bd51,"Matheus ",556781644888@gestaopro.com,client,true,2026-09-01 00:58:49.181118+00,1,null
+929dfb16-5213-49d9-bb80-c44c89e3125f,"Kristhiane ",12134254823@gestaopro.com,client,true,2026-09-01 00:57:01.063875+00,1,null
+5f94c728-d272-4de5-a730-7f0995d0a509,"Donivan ",556799847412@gestaopro.com,client,true,2026-09-01 00:55:40.581238+00,1,null
+58560646-1fed-4551-93de-afdfa8a22384,"Lucas ",556799625675@gestaopro.com,client,true,2026-09-01 00:54:18.454615+00,1,null
+833e471b-222a-434b-8981-d5fd1c10a917,"Luiz ",556792259806@gestaopro.com,client,true,2026-09-01 00:53:12.8866+00,1,null
+8847938c-6e9b-4ef8-b149-141dc693a32d,"Maria Aparecida Mordente ",556784084753@gestaopro.com,client,true,2026-09-01 00:51:06.469113+00,1,null
+abb1b65f-3094-4609-8acf-23817eb7d676,"Hedi Carlos Pinheiro de pache ",556798748704@gestaopro.com,client,true,2026-09-01 00:47:15.480914+00,1,null
+cbfb5a41-954e-49ec-a0e1-c37294bbbdf6,"Matheus ",67991381400@gestaopro.com,admin,true,2026-09-01 00:42:36.99183+00,0,null
+c835f003-f74a-47bb-8da7-0d061c4e849c,Maria Betania Pereira de Moura,67992411311@gestaopro.com,client,true,2026-08-31 22:03:26.814127+00,1,null
+b683034c-3cc6-46b2-90dd-dd2716d080a7,jose da silva,11951934052@gestaopro.com,client,true,2026-08-30 23:35:23.848827+00,1,null
+933add09-357d-4a10-b467-587e338e62a4,null,119951934052@gestaopro.com,null,null,2026-08-30 23:33:58.940015+00,1,null
+138594e1-24eb-40f0-83c1-0e0f0b13e45f,null,67995952525@gestaopro.com,null,null,2026-08-30 23:28:21.315008+00,1,null
+5f5bc50f-e4a5-46b8-aa51-94c5d4e55032,null,67999999999@gestaopro.com,null,null,2026-08-30 23:15:40.282438+00,1,null
+ecd6f8a0-0883-4866-bf08-305c3cc0b9f3,Vivianne Martins Fernandes,67992398561@gestaopro.com,client,true,2026-08-30 00:28:17.982528+00,2,null
+4d5af8bf-658c-4570-8d91-7195ea57e95a,teste,67992923636@gestaopro.com,admin,true,2026-08-30 00:20:09.654533+00,1,null
+526e26fa-fd33-49d4-8d88-e9f9339d4bd6,Renato Moretti Martins,67999227070@gestaopro.com,client,true,2026-08-28 18:37:08.210466+00,1,null
+7659330c-eb0f-4437-8c8b-8913f70c28bd,Soely Terezinha De Medeiros Ferraz,67999225540@gestaopro.com,client,true,2026-08-28 15:47:25.863216+00,3,null
+5ebe4fe7-872d-4854-87ec-42f0806b45fa,Alexandre Zavam,67999859553@gestaopro.com,client,true,2026-08-28 01:04:18.240225+00,1,null
+be8f134f-10cd-4e79-9757-76c4a450ef52,Luigi Sergio Gomes Zampieri,67992363884@gestaopro.com,client,true,2026-08-27 23:28:42.692399+00,2,null
+90576b0c-0523-4f7d-8808-26813ba81aa6,Mirian Maciel Pereira Rodrigues (SERGIO RODRIGUES MACIEL),67991414443@gestaopro.com,client,true,2026-08-27 21:08:48.199433+00,1,null
+23463a8b-487f-4c7d-8a90-8f74dbc6e32d,Marilene Esteves Santini,67999813574@gestaopro.com,client,true,2026-08-27 20:50:53.994025+00,1,null
+436f941f-77a4-456d-8b67-975f936b98a6,Rodrigo Subtil Cavalcante,67999185231@gestaopro.com,client,true,2026-08-27 16:47:42.595119+00,1,null
+d12ddfe8-46ab-474e-9bcf-887191e5667c,Ketyssuele Nabhan da Silva Carreira,67999468301@gestaopro.com,client,true,2026-08-27 13:11:37.549144+00,1,null
+1b06e958-c2f0-4172-bb0b-c4752f4f337c,Silvana,67991861336@gestaopro.com,client,true,2026-08-17 14:26:28.78529+00,1,null
+fe9472e4-d128-45a1-8d24-69ad74e61a72,Silvana,67999449944@gestaopro.com,client,true,2026-08-17 14:25:42.064855+00,1,null
+eac054dd-08d4-4d62-99ac-577a2bf659c3,Cleuza,6799918952@gestaopro.com,client,true,2026-05-31 21:24:29.676221+00,1,null
+e9c7340c-11f0-490e-9289-3b0d51466458,Laner da Costa Meneses,67998797755@gestaopro.com,client,true,2026-05-31 21:03:23.465436+00,1,null
+cdfef456-cf6c-4915-b03c-de248eccd7af,Roberto de Almeida Lastoria,67999882002@gestaopro.com,client,true,2026-05-31 20:44:40.718202+00,1,null
+a0decd96-2fbb-4ea6-86b0-375927f33df3,Sueli Aparecida Monteiro Medeiros,67981141954@gestaopro.com,client,true,2026-05-31 20:42:40.892773+00,1,null
+56ae9156-dc23-49e8-8893-0f8a84cf2754,William Xavier (Recuperadora GP de Veiculos Pesados),67999568429@gestaopro.com,client,true,2026-05-31 20:20:21.683714+00,1,null
+81e41211-a6db-4074-ab20-8d0f057a4d1c,Hazi Naumann (Guilherme Higa da Silva),67996357271@gestaopro.com,client,true,2026-05-31 19:51:36.828446+00,1,null
+0d194c16-e866-4036-b8cb-4b189fd8dd2c,Hudson Soares do Nascimento,65999193351@gestaopro.com,client,true,2026-05-31 19:22:54.160792+00,1,null
+5a54d0bd-e539-469b-85eb-2a73d44dafbd,Nelson Freitas Ferreira,67992494739@gestaopro.com,client,true,2026-05-30 23:51:38.723075+00,1,null
+0d602602-7635-48e6-b0bd-be30385dd894,Fernando Jorge Manvailer Esgaib,6781114400@gestaopro.com,client,true,2026-05-30 19:26:28.685038+00,1,null
+9407e028-371a-4dca-8730-4b45d75a8d5f,null,67992499455@gestaopro.com,null,null,2026-05-19 01:40:38.738841+00,1,null

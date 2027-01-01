@@ -1,5 +1,6 @@
-import { supabase, secondarySupabase } from './supabase';
+import { supabase } from './supabase';
 import { getApiUrl } from './apiConfig';
+import { getAuthHeaders } from './authFetch';
 
 export interface ExpenseItem {
   id: string;
@@ -33,18 +34,16 @@ export const expensesService = {
   setLocalCache,
 
   /**
-   * Busca todas as despesas da empresa.
-   * Utiliza o secondarySupabase (executa com role de serviço, ignorando RLS que
-   * silenciosamente ocultaria os dados quando o usuário está logado no navegador ou APK).
+   * Busca todas as despesas da empresa utilizando a sessão autenticada do usuário.
    */
   async getExpenses(adminId: string): Promise<ExpenseItem[]> {
     if (!adminId) return [];
 
     let directQuerySuccess = false;
 
-    // 1. Consulta DIRETA na tabela 'expenses' via secondarySupabase (Imune a restrições de RLS)
+    // 1. Consulta DIRETA na tabela 'expenses' via cliente autenticado (respeita RLS por tenant)
     try {
-      const { data: dbRows, error: dbErr } = await secondarySupabase
+      const { data: dbRows, error: dbErr } = await supabase
         .from('expenses')
         .select('*')
         .eq('admin_id', adminId)
@@ -68,7 +67,7 @@ export const expensesService = {
           return list;
         }
       } else if (dbErr) {
-        console.warn('[ExpensesService] Erro ao consultar tabela expenses no secondarySupabase:', dbErr.message);
+        console.warn('[ExpensesService] Erro ao consultar tabela expenses:', dbErr.message);
       }
     } catch (dbErr) {
       console.warn('[ExpensesService] Exceção na tabela expenses:', dbErr);
@@ -80,7 +79,8 @@ export const expensesService = {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 6000);
 
-      const res = await fetch(apiUrl, { signal: controller.signal });
+      const headers = await getAuthHeaders();
+      const res = await fetch(apiUrl, { headers, signal: controller.signal });
       clearTimeout(timeoutId);
 
       if (res.ok) {
@@ -117,7 +117,7 @@ export const expensesService = {
 
   /**
    * Salva uma nova despesa ou atualiza existente simultaneamente em:
-   * - Tabela dedicada 'expenses' do Supabase via secondarySupabase (autoritativa)
+   * - Tabela dedicada 'expenses' do Supabase (sessão autenticada)
    * - Tabela 'users.whatsapp_settings.expenses' (redundância)
    * - Servidor backend via getApiUrl
    * - Cache local offline
@@ -141,9 +141,9 @@ export const expensesService = {
     }
     setLocalCache(expense.adminId, cached);
 
-    // 2. Gravação DIRETA no Supabase (Tabela 'expenses') via secondarySupabase (bypassa RLS)
+    // 2. Gravação DIRETA no Supabase (Tabela 'expenses') com sessão autenticada
     try {
-      const { error: insErr } = await secondarySupabase
+      const { error: insErr } = await supabase
         .from('expenses')
         .upsert({
           id: fullExpense.id,
@@ -168,7 +168,7 @@ export const expensesService = {
 
     // 3. Gravação redundante na tabela 'users.whatsapp_settings.expenses'
     try {
-      const { data: userRow } = await secondarySupabase
+      const { data: userRow } = await supabase
         .from('users')
         .select('whatsapp_settings')
         .eq('id', expense.adminId)
@@ -183,7 +183,7 @@ export const expensesService = {
         currentList.unshift(fullExpense);
       }
 
-      await secondarySupabase
+      await supabase
         .from('users')
         .update({ whatsapp_settings: { ...wa, expenses: currentList } })
         .eq('id', expense.adminId);
@@ -196,9 +196,10 @@ export const expensesService = {
       const apiUrl = getApiUrl('/api/expenses');
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
+      const postHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
       await fetch(apiUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: postHeaders,
         body: JSON.stringify(fullExpense),
         signal: controller.signal
       }).catch(() => {});
@@ -229,9 +230,9 @@ export const expensesService = {
     const cached = getLocalCache(adminId).filter(e => e.id !== id);
     setLocalCache(adminId, cached);
 
-    // 2. Remoção DIRETA na tabela 'expenses' (autoritativa) via secondarySupabase
+    // 2. Remoção DIRETA na tabela 'expenses' (autoritativa) com sessão autenticada
     try {
-      const { error: delErr } = await secondarySupabase.from('expenses').delete().eq('id', id);
+      const { error: delErr } = await supabase.from('expenses').delete().eq('id', id);
       if (delErr) {
         console.warn('[ExpensesService] Erro ao deletar da tabela expenses:', delErr.message);
       } else {
@@ -243,7 +244,7 @@ export const expensesService = {
 
     // 3. Remoção na tabela 'settings' (limpeza profunda de registros legados)
     try {
-      const { data: rows } = await secondarySupabase
+      const { data: rows } = await supabase
         .from('settings')
         .select('id')
         .like('id', 'expense_%');
@@ -268,7 +269,7 @@ export const expensesService = {
           }
         }
         if (idsToDelete.length > 0) {
-          await secondarySupabase.from('settings').delete().in('id', idsToDelete);
+          await supabase.from('settings').delete().in('id', idsToDelete);
         }
       }
     } catch (setErr) {
@@ -277,7 +278,7 @@ export const expensesService = {
 
     // 4. Remoção na tabela 'users' (whatsapp_settings.expenses)
     try {
-      const { data: userRow } = await secondarySupabase
+      const { data: userRow } = await supabase
         .from('users')
         .select('whatsapp_settings')
         .eq('id', adminId)
@@ -286,7 +287,7 @@ export const expensesService = {
       const wa = userRow?.whatsapp_settings || {};
       if (Array.isArray(wa.expenses)) {
         const filtered = wa.expenses.filter((e: any) => e.id !== id);
-        await secondarySupabase
+        await supabase
           .from('users')
           .update({ whatsapp_settings: { ...wa, expenses: filtered } })
           .eq('id', adminId);
@@ -300,7 +301,8 @@ export const expensesService = {
       const apiUrl = getApiUrl(`/api/expenses/${id}?adminId=${adminId}`);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
-      await fetch(apiUrl, { method: 'DELETE', signal: controller.signal }).catch(() => {});
+      const delHeaders = await getAuthHeaders();
+      await fetch(apiUrl, { method: 'DELETE', headers: delHeaders, signal: controller.signal }).catch(() => {});
       clearTimeout(timer);
     } catch {}
 
@@ -319,7 +321,7 @@ export const expensesService = {
 
   /**
    * Faz upload de comprovante de despesa (galeria ou foto tirada na hora):
-   * 1. Tenta upload DIRETO no Supabase Storage via secondarySupabase (bucket 'chat-media')
+   * 1. Tenta upload DIRETO no Supabase Storage (bucket 'chat-media') com sessão autenticada
    * 2. Tenta upload via rota de API do servidor (via getApiUrl)
    * 3. Fallback de garantia absoluta em Base64 para nunca perder o comprovante
    */
@@ -330,9 +332,9 @@ export const expensesService = {
     const storagePath = `comprovantes/${fileName}`;
     const effectiveMime = file.type || (safeExt === 'png' ? 'image/png' : safeExt === 'pdf' ? 'application/pdf' : 'image/jpeg');
 
-    // 1. Upload DIRETO no Supabase Storage via secondarySupabase
+    // 1. Upload DIRETO no Supabase Storage via sessão autenticada
     try {
-      const { data: uploadData, error: uploadErr } = await secondarySupabase.storage
+      const { data: uploadData, error: uploadErr } = await supabase.storage
         .from('chat-media')
         .upload(storagePath, file, {
           contentType: effectiveMime,
@@ -340,7 +342,7 @@ export const expensesService = {
         });
 
       if (!uploadErr && uploadData) {
-        const { data: pubData } = secondarySupabase.storage.from('chat-media').getPublicUrl(storagePath);
+        const { data: pubData } = supabase.storage.from('chat-media').getPublicUrl(storagePath);
         if (pubData?.publicUrl) {
           console.log('[ExpensesService] Comprovante enviado diretamente ao Supabase Storage:', pubData.publicUrl);
           return pubData.publicUrl;
@@ -361,9 +363,10 @@ export const expensesService = {
         // Tenta enviar via rota de backend se disponível
         try {
           const uploadApiUrl = getApiUrl('/api/expenses/upload-receipt');
+          const uploadHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
           const res = await fetch(uploadApiUrl, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: uploadHeaders,
             body: JSON.stringify({
               fileBase64,
               fileName: file.name,

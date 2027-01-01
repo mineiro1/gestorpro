@@ -20,7 +20,8 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
 /**
- * Ponte Capacitor nativa para controlar o PersistentLocationService no Android.
+ * Ponte Capacitor nativa para controlar o PersistentLocationService no Android,
+ * gerenciar permissão "Permitir o tempo todo" e isenção de otimização de bateria.
  */
 @CapacitorPlugin(
         name = "PersistentLocation",
@@ -64,7 +65,7 @@ public class PersistentLocationPlugin extends Plugin {
         String role = call.getString("role", "employee");
         String currentClientName = call.getString("currentClientName", "");
         String notificationTitle = call.getString("notificationTitle", "RS Piscinas");
-        String notificationText = call.getString("notificationText", "Ativo");
+        String notificationText = call.getString("notificationText", "Ativo em segundo plano");
 
         if (userId == null || userId.trim().isEmpty()) {
             call.reject("userId é obrigatório para iniciar o rastreamento nativo.");
@@ -81,7 +82,7 @@ public class PersistentLocationPlugin extends Plugin {
                 .putString(PersistentLocationService.KEY_ROLE, role)
                 .putString(PersistentLocationService.KEY_CLIENT_NAME, currentClientName != null ? currentClientName : "")
                 .putString(PersistentLocationService.KEY_NOTIF_TITLE, notificationTitle != null ? notificationTitle : "RS Piscinas")
-                .putString(PersistentLocationService.KEY_NOTIF_TEXT, notificationText != null ? notificationText : "Ativo")
+                .putString(PersistentLocationService.KEY_NOTIF_TEXT, notificationText != null ? notificationText : "Ativo em segundo plano")
                 .apply();
 
         if (!hasLocationPermission(ctx)) {
@@ -95,7 +96,7 @@ public class PersistentLocationPlugin extends Plugin {
             return;
         }
 
-        launchForegroundService(ctx);
+        launchForegroundService(ctx, PersistentLocationService.ACTION_START);
         call.resolve(buildStatusObject(ctx, true));
     }
 
@@ -113,7 +114,7 @@ public class PersistentLocationPlugin extends Plugin {
             return;
         }
 
-        launchForegroundService(ctx);
+        launchForegroundService(ctx, PersistentLocationService.ACTION_START);
         call.resolve(buildStatusObject(ctx, true));
     }
 
@@ -121,7 +122,7 @@ public class PersistentLocationPlugin extends Plugin {
     private void onNotificationPermissionResult(PluginCall call) {
         Context ctx = getContext();
         if (hasLocationPermission(ctx)) {
-            launchForegroundService(ctx);
+            launchForegroundService(ctx, PersistentLocationService.ACTION_START);
             call.resolve(buildStatusObject(ctx, true));
         } else {
             call.resolve(buildStatusObject(ctx, false));
@@ -141,21 +142,25 @@ public class PersistentLocationPlugin extends Plugin {
                 .apply();
 
         if (prefs.getBoolean(PersistentLocationService.KEY_ACTIVE, false) && hasLocationPermission(ctx)) {
-            try {
-                Intent intent = new Intent(ctx, PersistentLocationService.class);
-                intent.setAction(PersistentLocationService.ACTION_UPDATE_CONTEXT);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    ctx.startForegroundService(intent);
-                } else {
-                    ctx.startService(intent);
-                }
-            } catch (Exception ignored) {
-            }
+            launchForegroundService(ctx, PersistentLocationService.ACTION_UPDATE_CONTEXT);
         }
 
         JSObject ret = new JSObject();
         ret.put("updated", true);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void syncNow(PluginCall call) {
+        Context ctx = getContext();
+        SharedPreferences prefs = ctx.getSharedPreferences(
+                PersistentLocationService.PREFS_NAME,
+                Context.MODE_PRIVATE
+        );
+        if (prefs.getBoolean(PersistentLocationService.KEY_ACTIVE, false) && hasLocationPermission(ctx)) {
+            launchForegroundService(ctx, PersistentLocationService.ACTION_SYNC_NOW);
+        }
+        call.resolve(buildStatusObject(ctx, PersistentLocationService.isServiceRunning()));
     }
 
     @PluginMethod
@@ -174,8 +179,12 @@ public class PersistentLocationPlugin extends Plugin {
         try {
             Intent intent = new Intent(ctx, PersistentLocationService.class);
             intent.setAction(PersistentLocationService.ACTION_STOP);
-            ctx.stopService(intent);
+            ctx.startService(intent);
         } catch (Exception ignored) {
+            try {
+                ctx.stopService(new Intent(ctx, PersistentLocationService.class));
+            } catch (Exception ignored2) {
+            }
         }
 
         JSObject ret = new JSObject();
@@ -202,7 +211,17 @@ public class PersistentLocationPlugin extends Plugin {
 
     @PermissionCallback
     private void onBackgroundPermissionResult(PluginCall call) {
-        call.resolve(buildStatusObject(getContext(), PersistentLocationService.isServiceRunning()));
+        Context ctx = getContext();
+        if (hasLocationPermission(ctx)) {
+            SharedPreferences prefs = ctx.getSharedPreferences(
+                    PersistentLocationService.PREFS_NAME,
+                    Context.MODE_PRIVATE
+            );
+            if (prefs.getBoolean(PersistentLocationService.KEY_ACTIVE, false)) {
+                launchForegroundService(ctx, PersistentLocationService.ACTION_START);
+            }
+        }
+        call.resolve(buildStatusObject(ctx, PersistentLocationService.isServiceRunning()));
     }
 
     @PluginMethod
@@ -215,15 +234,33 @@ public class PersistentLocationPlugin extends Plugin {
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 ctx.startActivity(intent);
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            // Fallback para tela de detalhes do app caso o fabricante bloqueie o intent direto
+            openAppSettingsInternal(ctx);
         }
         call.resolve(buildStatusObject(ctx, PersistentLocationService.isServiceRunning()));
     }
 
-    private void launchForegroundService(Context ctx) {
+    @PluginMethod
+    public void openAppSettings(PluginCall call) {
+        openAppSettingsInternal(getContext());
+        call.resolve(buildStatusObject(getContext(), PersistentLocationService.isServiceRunning()));
+    }
+
+    private void openAppSettingsInternal(Context ctx) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.parse("package:" + ctx.getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void launchForegroundService(Context ctx, String action) {
         try {
             Intent intent = new Intent(ctx, PersistentLocationService.class);
-            intent.setAction(PersistentLocationService.ACTION_START);
+            intent.setAction(action);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(intent);
             } else {
@@ -263,6 +300,8 @@ public class PersistentLocationPlugin extends Plugin {
         obj.put("hasLocationPermission", hasLocationPermission(ctx));
         obj.put("hasBackgroundLocation", hasBackgroundLocationPermission(ctx));
         obj.put("ignoringBatteryOptimizations", isIgnoringBatteryOptimizations(ctx));
+        obj.put("lastSuccessAt", prefs.getString(PersistentLocationService.KEY_LAST_SUCCESS_AT, ""));
+        obj.put("lastError", prefs.getString(PersistentLocationService.KEY_LAST_ERROR, ""));
         return obj;
     }
 }

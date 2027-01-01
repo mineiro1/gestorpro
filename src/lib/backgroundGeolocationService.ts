@@ -15,7 +15,7 @@ const BackgroundGeolocation = registerPlugin<BackgroundGeolocationPlugin>('Backg
  * - Filtra ruídos de baixa precisão (> 120m) após o primeiro fix válido
  * - Detecta estado estacionário após 90s sem deslocamento significativo
  */
-const BALANCED_DISTANCE_FILTER_METERS = 20;
+const BALANCED_DISTANCE_FILTER_METERS = 12;
 const MAX_ACCEPTABLE_ACCURACY_METERS = 120;
 const STATIONARY_THRESHOLD_MS = 90_000;
 const MOVING_SPEED_THRESHOLD_MPS = 1.0; // ~3.6 km/h
@@ -270,11 +270,34 @@ class NativeBackgroundGeolocationService {
     const handleVisibility = () => {
       if (!this.isRunning) return;
       if (document.visibilityState === 'visible') {
-        this.startLightweightWebWatch();
-      } else {
-        // Fallback web leve: pausa o watchPosition ao minimizar a aba para economizar bateria
-        this.stopLightweightWebWatch();
+        // Garante que o watcher esteja ativo e coleta fix imediato ao retornar
+        if (this.webWatchId === null) {
+          this.startLightweightWebWatch();
+        }
+        if ('geolocation' in navigator) {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => {
+              if (!this.isRunning || !this.activeCallback) return;
+              this.processIncomingFix(
+                {
+                  latitude: pos.coords.latitude,
+                  longitude: pos.coords.longitude,
+                  accuracy: pos.coords.accuracy,
+                  speed: pos.coords.speed ?? null,
+                  bearing: pos.coords.heading ?? null,
+                  altitude: pos.coords.altitude ?? null,
+                  time: pos.timestamp || Date.now(),
+                  simulated: false,
+                },
+                this.activeCallback
+              );
+            },
+            () => {},
+            { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
+          );
+        }
       }
+      // Não encerra o watchPosition ao minimizar para manter envio contínuo enquanto o navegador permitir
     };
 
     this.boundWebVisibilityHandler = handleVisibility;

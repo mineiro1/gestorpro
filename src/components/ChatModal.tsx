@@ -7,6 +7,7 @@ import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
 import { evaluateSessionExpiry, checkDailyChatAvailability, markClientChatAsRead } from '../lib/chatSessionUtils';
 import { getApiUrl } from '../lib/apiConfig';
+import { getAuthHeaders } from '../lib/authFetch';
 import { sendAstraCallsMessage, sendMetaMessage, sendEvolutionMessage, checkWhatsAppMessageStatus, uploadMediaToPublicStorage, getEffectiveWhatsAppProvider, openWhatsApp, resolveAdminWhatsAppSettings } from '../lib/whatsapp';
 import { useCall } from '../contexts/CallContext';
 
@@ -78,9 +79,10 @@ export function ChatModal({ isOpen, onClose, visit, client, waSettings }: any) {
         const admId = client?.admin_id || (userProfile?.role === 'admin' ? userProfile.uid : (userProfile?.adminId || userProfile?.uid));
         const empId = userProfile?.uid || admId;
 
+        const ensureHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const sessionRes = await fetch(getApiUrl('/api/chat/session/ensure'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: ensureHeaders,
           body: JSON.stringify({
             clientId,
             adminId: admId,
@@ -141,9 +143,10 @@ export function ChatModal({ isOpen, onClose, visit, client, waSettings }: any) {
       
       // 1. Aciona sincronização no backend para puxar mensagens novas do WhatsApp em tempo real
       try {
+        const syncHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
         await fetch(getApiUrl('/api/chat/sync-status'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: syncHeaders,
           body: JSON.stringify({ 
             clientId, 
             sessionId: currentSess.id,
@@ -169,7 +172,8 @@ export function ChatModal({ isOpen, onClose, visit, client, waSettings }: any) {
       if (loadedMsgs.length === 0) {
         try {
           const msgApiUrl = getApiUrl(`/api/chat/messages/${clientId}`);
-          const apiRes = await fetch(msgApiUrl);
+          const msgHeaders = await getAuthHeaders();
+          const apiRes = await fetch(msgApiUrl, { headers: msgHeaders });
           if (apiRes.ok) {
             const apiData = await apiRes.json();
             if (Array.isArray(apiData?.messages)) {
@@ -319,9 +323,10 @@ export function ChatModal({ isOpen, onClose, visit, client, waSettings }: any) {
       }
 
       const syncUrl = getApiUrl('/api/chat/sync-status');
+      const pollSyncHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const syncRes = await fetch(syncUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: pollSyncHeaders,
         body: JSON.stringify({ 
           messageIds: unreadTechMsgIds, 
           waSettings: currentSettings,
@@ -528,9 +533,10 @@ export function ChatModal({ isOpen, onClose, visit, client, waSettings }: any) {
           setTimeLeft(0);
           // REGRA ESTRITA DO USUÁRIO: quando o tempo de 30 minutos se acabar, as mensagens devem ser deletadas do chat e do banco de dados
           try {
+            const closeHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
             await fetch(getApiUrl('/api/chat/close'), {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: closeHeaders,
               body: JSON.stringify({ clientId, sessionId: session.id })
             });
             await supabase.from('chat_messages').delete().eq('session_id', session.id);
@@ -607,9 +613,10 @@ export function ChatModal({ isOpen, onClose, visit, client, waSettings }: any) {
       // 1. Garantir que temos uma sessão ativa via API Backend Segura (/api/chat/session/ensure)
       if (!currentSession || currentSession.status === 'closed' || !currentSession.id) {
         try {
+          const ensureSendHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
           const sessionRes = await fetch(getApiUrl('/api/chat/session/ensure'), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: ensureSendHeaders,
             body: JSON.stringify({
               clientId,
               adminId: admId,
@@ -655,9 +662,10 @@ export function ChatModal({ isOpen, onClose, visit, client, waSettings }: any) {
         // O backend cuida da inserção autorizada no Supabase e do disparo WhatsApp (Evolution / AstraCalls / Meta)
         try {
           const sendEndpoint = getApiUrl('/api/chat/send');
+          const sendHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
           const apiRes = await fetch(sendEndpoint, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: sendHeaders,
             body: JSON.stringify({
               text,
               clientPhone,
@@ -1147,7 +1155,7 @@ export function ChatModal({ isOpen, onClose, visit, client, waSettings }: any) {
                   startCall({
                     clientId: client?.id,
                     clientPhone,
-                    clientName: client?.name || 'Cliente'
+                    clientName: client?.name || client?.client_name || client?.full_name || 'Cliente'
                   });
                 }}
                 title="Fazer Ligação via WhatsApp (AstraCalls VoIP)"

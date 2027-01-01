@@ -9,7 +9,7 @@ import {
   MessageCircle, Eye, EyeOff, RefreshCw, Send, Calendar, TrendingUp, TrendingDown,
   ShieldCheck, ArrowRight, Check, Sparkles, AlertTriangle,
   CloudSun, CloudRain, Sun, CloudLightning, Wind, Droplets, Percent, ChevronLeft, ChevronRight, X, ArrowUpRight, Award, FileCheck,
-  Crown, Gem, Gift, Star, RotateCcw, Receipt
+  Crown, Gem, Gift, Star, RotateCcw, Receipt, Activity
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
@@ -27,6 +27,16 @@ import { evaluateClientContract, loadContractsMetadata, saveContractAdjustment, 
 import { expensesService } from '../lib/expensesService';
 import { DashboardSkeleton } from '../components/SkeletonLoaders';
 import NfseEmitPromptModal, { type NfsePromptTarget } from '../components/NfseEmitPromptModal';
+import { getApiUrl } from '../lib/apiConfig';
+import { getAuthHeaders } from '../lib/authFetch';
+import { getLocalDateYMD } from '../lib/visitGeofenceService';
+import {
+  buildLiveOperationsSnapshot,
+  loadLiveOpsThresholds,
+  type FleetTelemetryEntry,
+  type FleetTrailPoint,
+  type LiveOperationsSnapshot,
+} from '../lib/liveOperationsEngine';
 
 interface DashboardStats {
   totalClients: number;
@@ -148,6 +158,11 @@ export default function Dashboard() {
   // Weather & Storm Alert State
   const [weatherData, setWeatherData] = useState<WeatherData | null>(null);
   const [weatherLoading, setWeatherLoading] = useState<boolean>(false);
+
+  // Live Operations Shortcut Snapshot (Operação ao Vivo)
+  const [liveOpsSnapshot, setLiveOpsSnapshot] = useState<LiveOperationsSnapshot | null>(null);
+  const [liveOpsLoading, setLiveOpsLoading] = useState<boolean>(false);
+  const liveOpsLoadedRef = useRef<boolean>(false);
 
   // Contract Management & Annual Readjustment State
   const [contractClients, setContractClients] = useState<ClientContractInfo[]>([]);
@@ -724,22 +739,100 @@ export default function Dashboard() {
     }
   }, [userProfile]);
 
+  const fetchLiveOpsSummary = useCallback(async () => {
+    if (!userProfile?.uid || (userProfile.role !== 'admin' && userProfile.role !== 'manager')) return;
+    const currentAdminId = userProfile.role === 'admin' ? userProfile.uid : userProfile.adminId;
+    if (!currentAdminId) return;
+
+    if (!liveOpsLoadedRef.current) setLiveOpsLoading(true);
+    try {
+      const todayYmd = getLocalDateYMD(new Date());
+      const [y, m, d] = todayYmd.split('-').map(Number);
+      const startIso = new Date(y, m - 1, d, 0, 0, 0, 0).toISOString();
+      const endIso = new Date(y, m - 1, d, 23, 59, 59, 999).toISOString();
+
+      const authHeaders = await getAuthHeaders();
+
+      const [employeesRes, clientsRes, visitsRes, oneOffRes, fleetRes] = await Promise.all([
+        supabase
+          .from('users')
+          .select('id, name, phone, role, active')
+          .or(`id.eq.${currentAdminId},admin_id.eq.${currentAdminId}`)
+          .in('role', ['employee', 'admin', 'manager']),
+        supabase
+          .from('clients')
+          .select('id, name, address, phone, local_phone, active, employee_id, visit_days, extra_visits, latitude, longitude, coordinates')
+          .eq('admin_id', currentAdminId),
+        supabase
+          .from('visits')
+          .select('id, client_id, employee_id, date, observations, arrived_at, finished_at, duration_minutes')
+          .eq('admin_id', currentAdminId)
+          .gte('date', startIso)
+          .lte('date', endIso),
+        supabase
+          .from('oneoffjobs')
+          .select('id, client_name, address, phone, employee_id, scheduled_date, status, latitude, longitude')
+          .eq('admin_id', currentAdminId)
+          .eq('scheduled_date', todayYmd),
+        fetch(getApiUrl(`/api/fleet/telemetry?adminId=${encodeURIComponent(currentAdminId)}`), {
+          headers: authHeaders,
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
+
+      const employees = (employeesRes.data || []).filter((u: any) => u.active !== false);
+      const telemetryByEmployee: Record<string, FleetTelemetryEntry> = fleetRes?.telemetry || {};
+      const trailsByEmployee: Record<string, FleetTrailPoint[]> = fleetRes?.trails || {};
+
+      const snapshot = buildLiveOperationsSnapshot({
+        routeDate: todayYmd,
+        employees,
+        clients: clientsRes.data || [],
+        visits: visitsRes.data || [],
+        oneOffJobs: oneOffRes.data || [],
+        telemetryByEmployee,
+        trailsByEmployee,
+        thresholds: loadLiveOpsThresholds(),
+      });
+
+      liveOpsLoadedRef.current = true;
+      setLiveOpsSnapshot(snapshot);
+    } catch (err) {
+      console.warn('Live operations summary fetch failed:', err);
+    } finally {
+      setLiveOpsLoading(false);
+    }
+  }, [userProfile]);
+
   useEffect(() => {
     fetchStats();
+    fetchLiveOpsSummary();
 
-    const handleFocus = () => fetchStats();
-    const handleGlobal = () => fetchStats(true);
+    const handleFocus = () => {
+      fetchStats();
+      fetchLiveOpsSummary();
+    };
+    const handleGlobal = () => {
+      fetchStats(true);
+      fetchLiveOpsSummary();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        fetchStats();
+        fetchLiveOpsSummary();
+      }
+    };
     window.addEventListener('focus', handleFocus);
     window.addEventListener('app-global-refresh', handleGlobal);
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') fetchStats();
-    });
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('app-global-refresh', handleGlobal);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [fetchStats, refreshTrigger]);
+  }, [fetchStats, fetchLiveOpsSummary, refreshTrigger]);
 
   // Currency Formatter
   const formatCurrency = (value: number) => {
@@ -1667,6 +1760,101 @@ Agradecemos imensamente pela parceria e por nos permitir cuidar da sua piscina p
           </div>
         </div>
       </div>
+
+      {/* Operação ao Vivo — Atalho rápido do andamento de rotas e alertas automáticos de hoje */}
+      {(userProfile?.role === 'admin' || userProfile?.role === 'manager') && (
+        <div
+          onClick={() => navigate('/operacao-ao-vivo')}
+          className="rs-card rs-card-interactive p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 cursor-pointer"
+        >
+          <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+            <div
+              className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
+                liveOpsSnapshot && liveOpsSnapshot.criticalAlerts > 0
+                  ? 'bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400'
+                  : 'bg-[#F3E8FF] dark:bg-[#2A1D47] text-[#6B21A8] dark:text-[#D8B4FE]'
+              }`}
+            >
+              <Activity size={20} />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <h2 className="text-sm sm:text-base font-bold text-[#1E1B2E] dark:text-[#F4F1FA] tracking-tight">
+                  Operação ao Vivo de Hoje
+                </h2>
+                {liveOpsSnapshot && liveOpsSnapshot.totalAlerts > 0 && (
+                  <span
+                    className={`inline-flex items-center gap-1 text-xs font-semibold tabular-nums ${
+                      liveOpsSnapshot.criticalAlerts > 0
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    <AlertTriangle size={13} />
+                    {liveOpsSnapshot.totalAlerts}{' '}
+                    {liveOpsSnapshot.totalAlerts === 1 ? 'alerta ativo' : 'alertas ativos'}
+                    {liveOpsSnapshot.criticalAlerts > 0 ? ` (${liveOpsSnapshot.criticalAlerts} crítico${liveOpsSnapshot.criticalAlerts > 1 ? 's' : ''})` : ''}
+                  </span>
+                )}
+              </div>
+              {liveOpsLoading && !liveOpsSnapshot ? (
+                <p className="text-xs text-[#6B6782] dark:text-[#A89EC0] mt-0.5">
+                  Sincronizando andamento das rotas e telemetria da equipe...
+                </p>
+              ) : liveOpsSnapshot ? (
+                <p className="text-xs text-[#6B6782] dark:text-[#A89EC0] mt-0.5 tabular-nums">
+                  <strong className="font-semibold text-[#1E1B2E] dark:text-[#F4F1FA]">
+                    {liveOpsSnapshot.totalCompleted}/{liveOpsSnapshot.totalScheduled}
+                  </strong>{' '}
+                  atendimentos concluídos ({liveOpsSnapshot.completionPct}%) ·{' '}
+                  <strong className="font-semibold text-[#1E1B2E] dark:text-[#F4F1FA]">
+                    {liveOpsSnapshot.activeOnSiteCount}
+                  </strong>{' '}
+                  em cliente ·{' '}
+                  <strong className="font-semibold text-[#1E1B2E] dark:text-[#F4F1FA]">
+                    {liveOpsSnapshot.activeMovingCount}
+                  </strong>{' '}
+                  em deslocamento
+                  {liveOpsSnapshot.totalAlerts === 0 ? ' · Operação dentro do padrão' : ''}
+                </p>
+              ) : (
+                <p className="text-xs text-[#6B6782] dark:text-[#A89EC0] mt-0.5">
+                  Acompanhe rotas em tempo real, tempos de limpeza e alertas automáticos da equipe.
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 shrink-0">
+            {liveOpsSnapshot && liveOpsSnapshot.totalScheduled > 0 && (
+              <div className="w-full sm:w-40">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-[#6B6782] dark:text-[#A89EC0] mb-1 tabular-nums">
+                  <span>Progresso do dia</span>
+                  <span className="text-[#1E1B2E] dark:text-[#F4F1FA]">{liveOpsSnapshot.completionPct}%</span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-[#EFEBF7] dark:bg-[#2A1D47] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[#6B21A8] dark:bg-[#A855F7] transition-all duration-500"
+                    style={{ width: `${Math.min(100, Math.max(0, liveOpsSnapshot.completionPct))}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                navigate('/operacao-ao-vivo');
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-[#6B21A8] hover:bg-[#581C87] text-white rounded-xl text-xs font-semibold transition-colors cursor-pointer shrink-0"
+            >
+              <span>Abrir Operação ao Vivo</span>
+              <ArrowRight size={15} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* =========================================================================
           HERO ROW: TERMÔMETRO FINANCEIRO & TICKET MÉDIO POR PISCINA

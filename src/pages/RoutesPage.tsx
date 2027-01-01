@@ -4,13 +4,14 @@ import { MessageCircle } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { jsPDF } from 'jspdf';
-import { confirmDialog } from '../lib/feedbackBus';
+import { confirmDialog, toast } from '../lib/feedbackBus';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Share2, FileText, Map, Camera, CheckCircle, MapPin, Image as ImageIcon, 
   ArrowUp, ArrowDown, Save, ListOrdered, Search, RefreshCw, Phone,
   Clock, ShieldAlert, AlertTriangle, AlertCircle, Key, Zap, ArrowRightLeft, Trash2, Edit2, Users, Check, X,
-  Navigation, CloudSun, Calendar
+  Navigation, CloudSun, Calendar, Copy, Droplets, ChevronRight,
+  WifiOff, CloudUpload, HardDriveDownload, FileClock
 } from 'lucide-react';
 import { useCall } from '../contexts/CallContext';
 import { openMap, openRouteMap, openWaze } from '../lib/maps';
@@ -19,12 +20,55 @@ import { formatClientMessageTemplate } from '../lib/messageTemplates';
 import { notifyAdminAttendanceFinished } from '../lib/pushNotifications';
 import { getLocalDayUtcRange, checkDailyChatAvailability, evaluateSessionExpiry, markClientChatAsRead } from '../lib/chatSessionUtils';
 import { getApiUrl } from '../lib/apiConfig';
+import { getAuthHeaders } from '../lib/authFetch';
 import { fetchWeatherData, WeatherData } from '../lib/weatherService';
 import EmployeeMap from '../components/EmployeeMap';
+import WaterTestCameraModal, { type WaterTestScanOutcome } from '../components/WaterTestCameraModal';
 import exifr from 'exifr';
 import { getPersistentBusinessData, savePersistentBusinessData, deletePersistentSecurityNote } from '../lib/persistentBusinessData';
 import { RoutesSkeleton } from '../components/SkeletonLoaders';
 import { ClientPoolPreference, listClientPoolPreferences } from '../lib/nfseApi';
+import {
+  PoolReportDraft,
+  PoolParametersState,
+  createPoolDrafts,
+  hasChecklistSelection,
+  getClientPoolCount,
+  buildVisitReportPayload,
+  parseMultiPoolVisit,
+  extractLastVisitPoolParameters,
+  hasAnyWaterParameter,
+} from '../lib/multiPoolReport';
+import {
+  OfflinePoolParametersSummary,
+  OfflineSyncSnapshotState,
+  OfflineVisitRecord,
+  deleteReportDraft,
+  deleteRouteSnapshot,
+  enqueueOfflineVisit,
+  getAllDraftClientIdsForDate,
+  getOfflineSyncState,
+  loadReportDraft,
+  loadRouteSnapshot,
+  saveReportDraft,
+  saveRouteSnapshot,
+  subscribeOfflineSync,
+  updateRouteSnapshotSecurityNote,
+} from '../lib/offlineSyncEngine';
+import {
+  ClientArrivalRecord,
+  buildEnrichedVisitLocation,
+  evaluateGpsPointForArrivals,
+  formatCleaningDuration,
+  formatTimeHHMM,
+  getAllArrivalRecordsForDate,
+  getArrivalSourceLabel,
+  getClientArrivalRecord,
+  parseCoordinates,
+  reconcileArrivalFromServerTrail,
+  recordVisitFinishedForGeofence,
+  syncRouteGeofenceTargets,
+} from '../lib/visitGeofenceService';
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 
@@ -225,15 +269,71 @@ export default function RoutesPage() {
   const [fixedWarningModalOpen, setFixedWarningModalOpen] = useState(false);
   const [clientPendingReport, setClientPendingReport] = useState<any>(null);
   const [activeFixedNoticeText, setActiveFixedNoticeText] = useState<string>('');
-  const [poolPreferences, setPoolPreferences] = useState<Record<string, ClientPoolPreference>>({});
+  const [poolPreferences, setPoolPreferences] = useState<Record<string, ClientPoolPreference>>(() => {
+    try {
+      const cached = localStorage.getItem('cached_pool_preferences');
+      return cached ? JSON.parse(cached) : {};
+    } catch {
+      return {};
+    }
+  });
+  const poolPreferencesRef = useRef<Record<string, ClientPoolPreference>>(poolPreferences);
+  poolPreferencesRef.current = poolPreferences;
   const cachedLocationRef = useRef<{ lat: number; lng: number } | null>(null);
+
+  // Estado avançado de sincronização offline e rascunhos locais
+  const [offlineSyncState, setOfflineSyncState] = useState<OfflineSyncSnapshotState>(() =>
+    getOfflineSyncState()
+  );
+  const [offlineSnapshotSavedAt, setOfflineSnapshotSavedAt] = useState<string | null>(null);
+  const [preparingOffline, setPreparingOffline] = useState(false);
+  const [draftClientIds, setDraftClientIds] = useState<Set<string>>(new Set());
+  const [restoredDraftTimestamp, setRestoredDraftTimestamp] = useState<string | null>(null);
+  const draftHydratedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    return subscribeOfflineSync(setOfflineSyncState);
+  }, []);
+
+  useEffect(() => {
+    if (!routeDate) return;
+    getAllDraftClientIdsForDate(routeDate)
+      .then((ids) => setDraftClientIds(ids))
+      .catch(() => {});
+  }, [routeDate, reportModalOpen]);
 
   useEffect(() => {
     if (!userProfile) return;
     listClientPoolPreferences()
-      .then((prefs) => setPoolPreferences(prefs))
+      .then((prefs) => {
+        setPoolPreferences(prefs);
+        try {
+          localStorage.setItem('cached_pool_preferences', JSON.stringify(prefs));
+        } catch {}
+      })
       .catch(() => {});
   }, [userProfile]);
+
+  // Chegadas automáticas detectadas por cerca virtual GPS na rota ativa
+  const [arrivalsByClient, setArrivalsByClient] = useState<Record<string, ClientArrivalRecord>>({});
+  const [liveTimerTick, setLiveTimerTick] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const activeDate = routeDate || getLocalISODate();
+    const syncLocalArrivals = () => {
+      setArrivalsByClient(getAllArrivalRecordsForDate(activeDate));
+    };
+    syncLocalArrivals();
+    window.addEventListener('visit_arrival_updated', syncLocalArrivals);
+    const intervalId = window.setInterval(() => {
+      setLiveTimerTick(Date.now());
+      syncLocalArrivals();
+    }, 30000);
+    return () => {
+      window.removeEventListener('visit_arrival_updated', syncLocalArrivals);
+      window.clearInterval(intervalId);
+    };
+  }, [routeDate]);
 
   // Pre-fetch location as soon as report modal opens and sync active visit state for fleet telemetry
   useEffect(() => {
@@ -247,6 +347,21 @@ export default function RoutesPage() {
           (pos) => {
             if (pos?.coords) {
               cachedLocationRef.current = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+              try {
+                evaluateGpsPointForArrivals(
+                  {
+                    lat: pos.coords.latitude,
+                    lng: pos.coords.longitude,
+                    accuracy: pos.coords.accuracy,
+                    speed: pos.coords.speed,
+                    time: pos.timestamp || Date.now(),
+                  },
+                  {
+                    employeeId: userProfile?.uid,
+                    routeDate: routeDate || getLocalISODate(),
+                  }
+                );
+              } catch {}
             }
           },
           () => {},
@@ -257,13 +372,49 @@ export default function RoutesPage() {
       localStorage.removeItem('active_visit_client_name');
       window.dispatchEvent(new Event('active_visit_change'));
     }
-  }, [reportModalOpen, selectedClientForReport]);
-  const [reportNotes, setReportNotes] = useState('');
-  const [reportPhotos, setReportPhotos] = useState<string[]>([]);
+  }, [reportModalOpen, selectedClientForReport, routeDate, userProfile?.uid]);
+  const [poolDrafts, setPoolDrafts] = useState<PoolReportDraft[]>(() => createPoolDrafts(1));
+  const [activePoolIdx, setActivePoolIdx] = useState<number>(0);
+  const [previousVisitParamsRef, setPreviousVisitParamsRef] = useState<{
+    dateFormatted: string;
+    pools: PoolParametersState[];
+  } | null>(null);
   const [photoDate, setPhotoDate] = useState<Date | null>(null);
   const [submittingReport, setSubmittingReport] = useState(false);
   const [confirmSendReportPopupOpen, setConfirmSendReportPopupOpen] = useState(false);
-  const [parameters, setParameters] = useState({ cloro: '', ph: '', alcalinidade: '', acidoCianurico: '' });
+
+  const activePoolDraft = poolDrafts[activePoolIdx] || poolDrafts[0];
+  const activePoolPrevParams = previousVisitParamsRef?.pools?.[activePoolIdx] || null;
+  const activePoolHasPrevParams = hasAnyWaterParameter(activePoolPrevParams);
+  const isMultiPoolReport = poolDrafts.length > 1;
+  const totalReportPhotosCount = poolDrafts.reduce((sum, d) => sum + d.photos.length, 0);
+  const incompletePoolIndices = poolDrafts
+    .map((d, idx) => (!hasChecklistSelection(d.checklist) ? idx : -1))
+    .filter((idx) => idx >= 0);
+  const allPoolsCompleted = incompletePoolIndices.length === 0;
+
+  const updateActivePool = (updater: (draft: PoolReportDraft) => PoolReportDraft) => {
+    setPoolDrafts(prev => prev.map((d, idx) => (idx === activePoolIdx ? updater(d) : d)));
+  };
+
+  const copyFromFirstPoolToActive = () => {
+    if (activePoolIdx === 0 || !poolDrafts[0]) return;
+    const first = poolDrafts[0];
+    updateActivePool(draft => ({
+      ...draft,
+      checklist: { ...first.checklist },
+      products: { ...first.products },
+    }));
+  };
+
+  const applyAbsentToAllPools = () => {
+    setPoolDrafts(prev =>
+      prev.map(draft => ({
+        ...draft,
+        checklist: { ...draft.checklist, ausente: true },
+      }))
+    );
+  };
 
   const handleNumericParamChange = (field: 'cloro' | 'ph' | 'alcalinidade' | 'acidoCianurico', rawVal: string) => {
     // Permite apenas números e no máximo um separador decimal (. ou ,)
@@ -275,7 +426,10 @@ export default function RoutesPage() {
       const after = clean.substring(firstSepIndex + 1).replace(/[.,]/g, '');
       clean = `${before}${sep}${after}`;
     }
-    setParameters(prev => ({ ...prev, [field]: clean }));
+    updateActivePool(draft => ({
+      ...draft,
+      parameters: { ...draft.parameters, [field]: clean },
+    }));
   };
 
   const handleNumericKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -285,20 +439,46 @@ export default function RoutesPage() {
       e.preventDefault();
     }
   };
-  const [products, setProducts] = useState({ cloroGranulado: false, algicida: false, clarificante: false, barrilha: false, sulfatoAluminio: false, elevadorAlcalinidade: false, sulfatoCobre: false, redutorPh: false, peroxidoHidrogenio: false, hipoclorito: false, cloroPastilha: false });
-  const [checklist, setChecklist] = useState({
-    peneirar: false,
-    escovar: false,
-    aspirar: false,
-    lavarFiltro: false,
-    lavarCapa: false,
-    limparBordas: false,
-    decantar: false,
-    motorLigado: false,
-    ausente: false
-  });
 
-  
+  // Leitura opcional do estojo de teste de água via câmera
+  const [waterTestCameraOpen, setWaterTestCameraOpen] = useState(false);
+  const [waterTestScanByPool, setWaterTestScanByPool] = useState<Record<number, WaterTestScanOutcome>>({});
+
+  const handleOpenWaterTestScanner = () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      toast.warning(
+        'Sem conexão com a internet no momento. A leitura automática pela câmera requer sinal; você pode preencher os parâmetros manualmente.'
+      );
+      return;
+    }
+    setWaterTestCameraOpen(true);
+  };
+
+  const handleWaterTestDetected = (result: WaterTestScanOutcome) => {
+    const filledSummary: string[] = [];
+    if (result.parameters.cloro) filledSummary.push(`Cloro ${result.parameters.cloro}`);
+    if (result.parameters.ph) filledSummary.push(`pH ${result.parameters.ph}`);
+    if (result.parameters.alcalinidade) filledSummary.push(`Alc. ${result.parameters.alcalinidade}`);
+    if (result.parameters.acidoCianurico) filledSummary.push(`Cianúrico ${result.parameters.acidoCianurico}`);
+
+    updateActivePool((draft) => ({
+      ...draft,
+      parameters: {
+        cloro: result.parameters.cloro || draft.parameters.cloro,
+        ph: result.parameters.ph || draft.parameters.ph,
+        alcalinidade: result.parameters.alcalinidade || draft.parameters.alcalinidade,
+        acidoCianurico: result.parameters.acidoCianurico || draft.parameters.acidoCianurico,
+      },
+    }));
+
+    setWaterTestScanByPool((prev) => ({ ...prev, [activePoolIdx]: result }));
+    setWaterTestCameraOpen(false);
+
+    if (filledSummary.length > 0) {
+      toast.success(`Estojo lido: ${filledSummary.join(' · ')}. Confira os valores se desejar.`);
+    }
+  };
+
   // Specific for One-Off Jobs (Avulsos)
   const [needsReturn, setNeedsReturn] = useState(false);
   const [returnDate, setReturnDate] = useState('');
@@ -321,110 +501,17 @@ export default function RoutesPage() {
     }
   }, [routeDate]);
 
-  const syncOfflineVisits = async () => {
-    if (!navigator.onLine) return;
-    
-    const offlineVisitsStr = localStorage.getItem('offlineVisits');
-    if (!offlineVisitsStr) return;
-    
-    let offlineVisits: any[] = [];
-    try {
-      offlineVisits = JSON.parse(offlineVisitsStr);
-    } catch (e) {
-      localStorage.removeItem('offlineVisits');
-      return;
-    }
-    
-    if (offlineVisits.length === 0) return;
-    
-    let remainingVisits = [...offlineVisits];
-    let syncedCount = 0;
-    
-    for (const payload of offlineVisits) {
-      try {
-        if (payload.isOneOffJob) {
-          const { error } = await supabase.from('oneoffjobs').update({
-            status: payload.needsReturn ? 'em_andamento' : 'concluido',
-            return_date: payload.needsReturn ? payload.returnDate : null,
-            report: payload.notes,
-            updated_at: payload.date
-          }).eq('id', payload.clientId);
-          if (error) throw error;
-        } else {
-          // Prevenção de duplicidade: checa se a visita já foi gravada no banco
-          const { data: alreadyExists } = await supabase
-            .from('visits')
-            .select('id')
-            .eq('client_id', payload.clientId)
-            .eq('time', payload.time)
-            .in('status', ['finalizada', 'realizada'])
-            .limit(1);
-
-          if (!alreadyExists || alreadyExists.length === 0) {
-            const safeEmployeeId = payload.employeeId || userProfile?.uid || '698dfcdd-7c91-4df5-aaee-eae9e67f15ae';
-            const { error: insertError } = await supabase.from('visits').insert({
-              admin_id: payload.adminId || '698dfcdd-7c91-4df5-aaee-eae9e67f15ae',
-              client_id: payload.clientId,
-              employee_id: safeEmployeeId,
-              date: payload.date,
-              time: payload.time,
-              notes: payload.notes,
-              photo_urls: payload.photoUrls || [],
-              location: payload.location,
-              status: 'realizada'
-            });
-            if (insertError) throw insertError;
-          }
-          
-          try {
-            await supabase.from('clients').update({
-              last_visit_date: payload.date
-            }).eq('id', payload.clientId);
-          } catch (e) {}
-        }
-        
-        // Dispara notificação push para o administrador ao sincronizar
-        if (payload.adminId) {
-          notifyAdminAttendanceFinished({
-            adminId: payload.adminId,
-            employeeId: payload.employeeId || userProfile?.uid,
-            clientId: payload.clientId,
-            clientName: payload.clientName || 'Cliente',
-            techName: payload.techName || userProfile?.name || 'Colaborador',
-            visitId: payload.visitId || `${payload.clientId}_${payload.date || Date.now()}`,
-            type: payload.isOneOffJob ? 'job' : 'visit',
-            notes: payload.notes
-          }).catch(() => {});
-        }
-
-        remainingVisits = remainingVisits.filter((v: any) => v !== payload);
-        syncedCount++;
-      } catch (err) {
-        console.error("Failed to sync visit", err);
-      }
-    }
-    
-    if (syncedCount > 0) {
-      alert(`${syncedCount} visita(s) offline sincronizada(s) com sucesso!`);
-    }
-    
-    if (remainingVisits.length === 0) {
-      localStorage.removeItem('offlineVisits');
-    } else {
-      localStorage.setItem('offlineVisits', JSON.stringify(remainingVisits));
-    }
-  };
-
-  useEffect(() => {
-    syncOfflineVisits();
-    const handleOnline = () => syncOfflineVisits();
-    window.addEventListener('online', handleOnline);
-    return () => window.removeEventListener('online', handleOnline);
-  }, []);
-
   useEffect(() => {
     if ((isAdmin || isManager) && userProfile?.uid) {
       const fetchEmployees = async () => {
+        const empCacheKey = `cached_employees_${isAdmin ? userProfile.uid : userProfile.adminId}`;
+        if (!navigator.onLine) {
+          try {
+            const cached = localStorage.getItem(empCacheKey);
+            if (cached) setEmployees(JSON.parse(cached));
+          } catch {}
+          return;
+        }
         try {
           const adminId = isAdmin ? userProfile.uid : userProfile.adminId;
           const { data, error } = await supabase.from('users')
@@ -432,9 +519,18 @@ export default function RoutesPage() {
             .eq('admin_id', adminId)
             .in('role', ['employee', 'manager']);
           if (error) throw error;
-          if (data) setEmployees(data);
+          if (data) {
+            setEmployees(data);
+            try {
+              localStorage.setItem(empCacheKey, JSON.stringify(data));
+            } catch {}
+          }
         } catch (error) {
           console.error(error);
+          try {
+            const cached = localStorage.getItem(empCacheKey);
+            if (cached) setEmployees(JSON.parse(cached));
+          } catch {}
         }
       };
       fetchEmployees();
@@ -453,27 +549,34 @@ export default function RoutesPage() {
     refetchInterval: () => (navigator.onLine ? 8000 : false),
     refetchIntervalInBackground: false,
     queryFn: async () => {
-      const adminId = isAdmin ? userProfile.uid : userProfile.adminId;
-      const cacheKey = `cached_routes_${adminId}_${selectedEmployee}_${routeDate}`;
+      const adminId = (isAdmin ? userProfile.uid : userProfile.adminId) || userProfile.uid;
 
-      const restoreFromLocalCache = () => {
-        const cached = localStorage.getItem(cacheKey);
-        if (cached) {
-          try {
-            const parsed = JSON.parse(cached);
-            return {
-              ...parsed,
-              completed: new Set(parsed.completed || [])
-            };
-          } catch(e) {}
+      const restoreFromOfflineSnapshot = async () => {
+        const snapshot = await loadRouteSnapshot(adminId, selectedEmployee, routeDate);
+        if (snapshot) {
+          setOfflineSnapshotSavedAt(snapshot.savedAt || null);
+          if (snapshot.poolPreferences && Object.keys(snapshot.poolPreferences).length > 0) {
+            setPoolPreferences((prev) =>
+              Object.keys(prev).length > 0 ? prev : snapshot.poolPreferences || {}
+            );
+          }
+          return {
+            clients: snapshot.clients || [],
+            completed: new Set(snapshot.completed || []),
+            chatStatusByClient: snapshot.chatStatusByClient || {},
+            unreadMap: snapshot.unreadMap || {},
+            lastVisitByClient: snapshot.lastVisitByClient || {},
+            securityNotesByClient: snapshot.securityNotesByClient || {},
+            offlineSavedAt: snapshot.savedAt,
+          };
         }
         return null;
       };
 
       if (!navigator.onLine) {
-        const cachedData = restoreFromLocalCache();
+        const cachedData = await restoreFromOfflineSnapshot();
         if (cachedData) {
-          console.log('[Routes] Rota carregada com sucesso do cache local offline.');
+          console.log('[Routes] Rota carregada com sucesso do banco offline (IndexedDB).');
           return cachedData;
         }
       }
@@ -711,7 +814,7 @@ export default function RoutesPage() {
       }
 
       // Mini Histórico da Última Visita no Card
-        const lastVisitByClient: Record<string, { dateFormatted: string; techName: string; summary: string }> = {};
+        const lastVisitByClient: Record<string, { dateFormatted: string; techName: string; summary: string; rawNotes?: string }> = {};
         if (clientIds.length > 0) {
           try {
             const { data: pastVisits } = await supabase
@@ -759,87 +862,108 @@ export default function RoutesPage() {
                 const fullText = (v.notes || '').trim();
                 const obsText = (v.observation || '').trim();
                 const summaryParts: string[] = [];
+                const parsedMulti = parseMultiPoolVisit(fullText, v.photo_urls, v.photo_url);
 
-                // 1. Tarefas realizadas (Checklist)
-                let tasks: string[] = [];
-                const tarefasSection = fullText.split(/tarefas\s*(?:realizadas)?:\s*/i)[1];
-                if (tarefasSection) {
-                  tasks = tarefasSection
-                    .split(/\n\s*\n/)[0]
-                    .split('\n')
-                    .map(l => l.replace(/^[-•*–—\s]+/, '').trim())
-                    .filter(Boolean);
-                } else {
-                  const servMatch = fullText.match(/servi[cç]os:\s*([^\n]+)/i);
-                  if (servMatch && servMatch[1]) {
-                    tasks = servMatch[1]
-                      .split(',')
-                      .map(s => s.replace(/^[-•*–—\s]+/, '').trim())
-                      .filter(Boolean);
-                  }
-                }
+                const formatTaskShort = (t: string) => {
+                  const s = t
+                    .replace(/^A piscina foi /i, '')
+                    .replace(/^As paredes da piscina foram /i, 'Paredes ')
+                    .replace(/^O filtro da piscina foi /i, 'Filtro ')
+                    .replace(/^As bordas da piscina foram /i, 'Bordas ')
+                    .replace(/^A capa da piscina foi /i, 'Capa ')
+                    .replace(/^O motor ficou /i, 'Motor ')
+                    .replace(/^Cliente ausente.*$/i, 'Cliente ausente');
+                  return s.charAt(0).toUpperCase() + s.slice(1);
+                };
 
-                if (tasks.length > 0) {
-                  const cleanTasks = tasks.map(t => {
-                    let s = t
-                      .replace(/^A piscina foi /i, '')
-                      .replace(/^As paredes da piscina foram /i, 'Paredes ')
-                      .replace(/^O filtro da piscina foi /i, 'Filtro ')
-                      .replace(/^As bordas da piscina foram /i, 'Bordas ')
-                      .replace(/^A capa da piscina foi /i, 'Capa ')
-                      .replace(/^O motor ficou /i, 'Motor ')
-                      .replace(/^Cliente ausente.*$/i, 'Cliente ausente');
-                    return s.charAt(0).toUpperCase() + s.slice(1);
+                if (parsedMulti.isMultiPool) {
+                  parsedMulti.pools.forEach((pool) => {
+                    const pBits: string[] = [];
+                    if (pool.tarefas.length > 0) {
+                      pBits.push(pool.tarefas.map(formatTaskShort).join(', '));
+                    }
+                    if (pool.produtos.length > 0) {
+                      pBits.push(`Produtos: ${pool.produtos.join(', ')}`);
+                    }
+                    if (pool.mainNotes) {
+                      pBits.push(`Obs: ${pool.mainNotes.replace(/\n+/g, ' ')}`);
+                    }
+                    if (pBits.length > 0) {
+                      summaryParts.push(`${pool.poolName}: ${pBits.join(' • ')}`);
+                    }
                   });
-                  summaryParts.push(`Checklist: ${cleanTasks.join(', ')}`);
-                }
-
-                // 2. Produtos Utilizados
-                let productsList: string[] = [];
-                const prodSection = fullText.split(/produtos\s*(?:utilizados)?:\s*/i)[1];
-                if (prodSection) {
-                  productsList = prodSection
-                    .split(/\n\s*\n/)[0]
-                    .split('\n')
-                    .map(l => l.replace(/^[-•*–—\s]+/, '').trim())
-                    .filter(Boolean);
                 } else {
-                  const prodMatch = fullText.match(/produtos(?:\s+utilizados)?:\s*([^\n]+)/i);
-                  if (prodMatch && prodMatch[1] && !prodMatch[1].includes(':')) {
-                    productsList = prodMatch[1]
-                      .split(',')
-                      .map(s => s.replace(/^[-•*–—\s]+/, '').trim())
+                  // 1. Tarefas realizadas (Checklist)
+                  let tasks: string[] = [];
+                  const tarefasSection = fullText.split(/tarefas\s*(?:realizadas)?:\s*/i)[1];
+                  if (tarefasSection) {
+                    tasks = tarefasSection
+                      .split(/\n\s*\n/)[0]
+                      .split('\n')
+                      .map(l => l.replace(/^[-•*–—\s]+/, '').trim())
                       .filter(Boolean);
+                  } else {
+                    const servMatch = fullText.match(/servi[cç]os:\s*([^\n]+)/i);
+                    if (servMatch && servMatch[1]) {
+                      tasks = servMatch[1]
+                        .split(',')
+                        .map(s => s.replace(/^[-•*–—\s]+/, '').trim())
+                        .filter(Boolean);
+                    }
                   }
-                }
 
-                if (productsList.length > 0) {
-                  summaryParts.push(`Produtos: ${productsList.join(', ')}`);
-                }
-
-                // 3. Observações digitadas
-                let customObs = obsText;
-                if (!customObs) {
-                  const headerIndex = fullText.search(/(?:tarefas\s+realizadas|par[âa]metros\s+da\s+[áa]gua|produtos\s+utilizados)/i);
-                  if (headerIndex > 0) {
-                    customObs = fullText.substring(0, headerIndex).trim();
-                  } else if (headerIndex === -1 && fullText && !fullText.toLowerCase().includes('tarefas')) {
-                    customObs = fullText;
+                  if (tasks.length > 0) {
+                    summaryParts.push(`Checklist: ${tasks.map(formatTaskShort).join(', ')}`);
                   }
-                }
 
-                if (customObs && !customObs.toLowerCase().startsWith('tarefas')) {
-                  summaryParts.push(`Obs: ${customObs.replace(/\n+/g, ' ')}`);
+                  // 2. Produtos Utilizados
+                  let productsList: string[] = [];
+                  const prodSection = fullText.split(/produtos\s*(?:utilizados)?:\s*/i)[1];
+                  if (prodSection) {
+                    productsList = prodSection
+                      .split(/\n\s*\n/)[0]
+                      .split('\n')
+                      .map(l => l.replace(/^[-•*–—\s]+/, '').trim())
+                      .filter(Boolean);
+                  } else {
+                    const prodMatch = fullText.match(/produtos(?:\s+utilizados)?:\s*([^\n]+)/i);
+                    if (prodMatch && prodMatch[1] && !prodMatch[1].includes(':')) {
+                      productsList = prodMatch[1]
+                        .split(',')
+                        .map(s => s.replace(/^[-•*–—\s]+/, '').trim())
+                        .filter(Boolean);
+                    }
+                  }
+
+                  if (productsList.length > 0) {
+                    summaryParts.push(`Produtos: ${productsList.join(', ')}`);
+                  }
+
+                  // 3. Observações digitadas
+                  let customObs = obsText;
+                  if (!customObs) {
+                    const headerIndex = fullText.search(/(?:tarefas\s+realizadas|par[âa]metros\s+da\s+[áa]gua|produtos\s+utilizados)/i);
+                    if (headerIndex > 0) {
+                      customObs = fullText.substring(0, headerIndex).trim();
+                    } else if (headerIndex === -1 && fullText && !fullText.toLowerCase().includes('tarefas')) {
+                      customObs = fullText;
+                    }
+                  }
+
+                  if (customObs && !customObs.toLowerCase().startsWith('tarefas')) {
+                    summaryParts.push(`Obs: ${customObs.replace(/\n+/g, ' ')}`);
+                  }
                 }
 
                 const summary = summaryParts.length > 0
-                  ? summaryParts.join(' • ')
+                  ? summaryParts.join(' | ')
                   : (fullText.replace(/\n+/g, ' ') || 'Limpeza e manutenção realizadas');
 
                 lastVisitByClient[v.client_id] = {
                   dateFormatted: dateFormatted || 'Anterior',
                   techName: techMap[v.employee_id] || 'Técnico',
-                  summary
+                  summary,
+                  rawNotes: fullText
                 };
               }
             });
@@ -885,16 +1009,25 @@ export default function RoutesPage() {
         };
 
         try {
-          localStorage.setItem(cacheKey, JSON.stringify({
-            ...finalResult,
-            completed: Array.from(completedIds)
-          }));
+          const savedSnap = await saveRouteSnapshot({
+            adminId,
+            employeeId: selectedEmployee,
+            routeDate,
+            clients: mergedClients,
+            completed: Array.from(completedIds) as string[],
+            chatStatusByClient,
+            unreadMap,
+            lastVisitByClient,
+            securityNotesByClient,
+            poolPreferences: poolPreferencesRef.current,
+          });
+          setOfflineSnapshotSavedAt(savedSnap.savedAt);
         } catch(e) {}
 
         return finalResult;
       } catch (err) {
-        console.warn('[Routes] Falha de conexão ao carregar rota, buscando cache offline:', err);
-        const cachedData = restoreFromLocalCache();
+        console.warn('[Routes] Falha de conexão ao carregar rota, buscando banco offline (IndexedDB):', err);
+        const cachedData = await restoreFromOfflineSnapshot();
         if (cachedData) return cachedData;
         throw err;
       }
@@ -902,10 +1035,97 @@ export default function RoutesPage() {
   });
 
   const routeClients = queryData?.clients || [];
-  const completedVisitsOnRouteDate = queryData?.completed || new Set();
+
+  // Mescla visitas salvas offline (pendentes na fila IndexedDB) na data da rota ativa
+  const pendingOfflineVisitsByClient = React.useMemo(() => {
+    const map: Record<string, OfflineVisitRecord> = {};
+    const activeDate = routeDate || getLocalISODate();
+    for (const v of offlineSyncState.pendingVisits) {
+      if (v.time === activeDate) {
+        map[v.clientId] = v;
+      }
+    }
+    return map;
+  }, [offlineSyncState.pendingVisits, routeDate]);
+
+  const completedVisitsOnRouteDate = React.useMemo(() => {
+    const merged = new Set<string>(Array.from(queryData?.completed || []) as string[]);
+    Object.keys(pendingOfflineVisitsByClient).forEach((cid) => merged.add(cid));
+    return merged;
+  }, [queryData?.completed, pendingOfflineVisitsByClient]);
+
   const chatStatusByClient = queryData?.chatStatusByClient || {};
   const lastVisitByClient = queryData?.lastVisitByClient || {};
   const securityNotesByClient = queryData?.securityNotesByClient || {};
+
+  // Mantém os alvos GPS da rota sincronizados com o motor de cerca virtual
+  useEffect(() => {
+    const activeDate = routeDate || getLocalISODate();
+    if (routeClients.length > 0) {
+      syncRouteGeofenceTargets(activeDate, routeClients);
+      setArrivalsByClient(getAllArrivalRecordsForDate(activeDate));
+    }
+  }, [routeClients, routeDate]);
+
+  const handlePrepareRouteOffline = async () => {
+    if (!userProfile || !selectedEmployee || !routeDate) {
+      toast.warning('Selecione um colaborador e uma data para preparar a rota offline.');
+      return;
+    }
+    if (!navigator.onLine) {
+      toast.info(
+        offlineSnapshotSavedAt
+          ? 'Você já está offline usando a rota salva no aparelho.'
+          : 'Sem sinal de internet para baixar a rota agora.'
+      );
+      return;
+    }
+    setPreparingOffline(true);
+    setGenerated(true);
+    try {
+      const [prefsResult] = await Promise.allSettled([
+        listClientPoolPreferences().then((prefs) => {
+          setPoolPreferences(prefs);
+          poolPreferencesRef.current = prefs;
+          try {
+            localStorage.setItem('cached_pool_preferences', JSON.stringify(prefs));
+          } catch {}
+          return prefs;
+        }),
+      ]);
+      const refreshed = await refetch();
+      const latestData = refreshed.data || queryData;
+      if (latestData) {
+        const adminId = (isAdmin ? userProfile.uid : userProfile.adminId) || userProfile.uid;
+        const savedSnap = await saveRouteSnapshot({
+          adminId,
+          employeeId: selectedEmployee,
+          routeDate,
+          clients: latestData.clients || [],
+          completed: Array.from(latestData.completed || []) as string[],
+          chatStatusByClient: latestData.chatStatusByClient || {},
+          unreadMap: latestData.unreadMap || {},
+          lastVisitByClient: latestData.lastVisitByClient || {},
+          securityNotesByClient: latestData.securityNotesByClient || {},
+          poolPreferences:
+            prefsResult.status === 'fulfilled'
+              ? prefsResult.value
+              : poolPreferencesRef.current,
+        });
+        setOfflineSnapshotSavedAt(savedSnap.savedAt);
+        const total = (latestData.clients || []).length;
+        toast.success(
+          `Rota com ${total} cliente${total !== 1 ? 's' : ''}, avisos e parâmetros da última visita salva no aparelho para uso sem internet!`,
+          'Rota pronta offline'
+        );
+      }
+    } catch (err) {
+      console.error('Erro ao preparar rota offline:', err);
+      toast.error('Não foi possível baixar a rota offline agora. Tente novamente com sinal.');
+    } finally {
+      setPreparingOffline(false);
+    }
+  };
 
   // Sincroniza avisos fixos locais
   useEffect(() => {
@@ -1160,8 +1380,8 @@ export default function RoutesPage() {
       try {
         const adminId = isAdmin ? userProfile?.uid : userProfile?.adminId;
         if (adminId && selectedEmployee) {
-          localStorage.removeItem(`cached_routes_${adminId}_${selectedEmployee}_${sourceDate}`);
-          localStorage.removeItem(`cached_routes_${adminId}_${selectedEmployee}_${today}`);
+          await deleteRouteSnapshot(adminId, selectedEmployee, sourceDate);
+          await deleteRouteSnapshot(adminId, selectedEmployee, today);
         }
       } catch (e) {}
 
@@ -1244,8 +1464,8 @@ export default function RoutesPage() {
       try {
         const adminId = isAdmin ? userProfile?.uid : userProfile?.adminId;
         if (adminId && selectedEmployee) {
-          localStorage.removeItem(`cached_routes_${adminId}_${selectedEmployee}_${sourceDate}`);
-          localStorage.removeItem(`cached_routes_${adminId}_${selectedEmployee}_${tomorrowStr}`);
+          await deleteRouteSnapshot(adminId, selectedEmployee, sourceDate);
+          await deleteRouteSnapshot(adminId, selectedEmployee, tomorrowStr);
         }
       } catch (e) {}
 
@@ -1600,18 +1820,9 @@ export default function RoutesPage() {
         client_security_notes: updatedNotes
       });
 
-      // 5. Atualiza cache local da rota no localStorage
+      // 5. Atualiza snapshot offline da rota no IndexedDB
       try {
-        const cacheKey = `cached_routes_${adminId}_${selectedEmployee}_${routeDate}`;
-        const cached = localStorage.getItem(cacheKey);
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          parsed.securityNotesByClient = {
-            ...(parsed.securityNotesByClient || {}),
-            [cid]: trimmed
-          };
-          localStorage.setItem(cacheKey, JSON.stringify(parsed));
-        }
+        await updateRouteSnapshotSecurityNote(adminId, selectedEmployee, routeDate, cid, trimmed);
       } catch (e) {}
 
       queryClient.invalidateQueries({ queryKey: ['routeData'] });
@@ -1795,16 +2006,229 @@ export default function RoutesPage() {
   };
 
   const proceedToReportModal = (client: any) => {
+    const poolCount = getClientPoolCount(client);
+    const initialDrafts = createPoolDrafts(poolCount);
+    const cachedLastVisit = !client?.isOneOffJob ? lastVisitByClient[client.id] : undefined;
+    const activeDate = routeDate || getLocalISODate();
+
+    let appliedFromCache = false;
+    let initialPrevRef: { dateFormatted: string; pools: PoolParametersState[] } | null = null;
+    if (cachedLastVisit?.rawNotes) {
+      const extracted = extractLastVisitPoolParameters(cachedLastVisit.rawNotes, poolCount);
+      extracted.pools.forEach((prevParams, idx) => {
+        if (initialDrafts[idx]) {
+          initialDrafts[idx].parameters = { ...prevParams };
+          if (extracted.poolNames[idx]) {
+            initialDrafts[idx].poolName = extracted.poolNames[idx]!;
+          }
+        }
+      });
+      if (extracted.hasAny) {
+        initialPrevRef = {
+          dateFormatted: cachedLastVisit.dateFormatted || 'Anterior',
+          pools: extracted.pools.map((p) => ({ ...p })),
+        };
+        appliedFromCache = true;
+      }
+    }
+
+    draftHydratedRef.current = false;
+    setRestoredDraftTimestamp(null);
+    setWaterTestCameraOpen(false);
+    setWaterTestScanByPool({});
+    setPreviousVisitParamsRef(initialPrevRef);
     setSelectedClientForReport(client);
-    setReportNotes('');
-    setReportPhotos([]);
+    setPoolDrafts(initialDrafts);
+    setActivePoolIdx(0);
     setPhotoDate(null);
     setNeedsReturn(false);
     setReturnDate('');
-    setChecklist({ peneirar: false, escovar: false, aspirar: false, lavarFiltro: false, lavarCapa: false, limparBordas: false, decantar: false, motorLigado: false, ausente: false });
-    setParameters({ cloro: '', ph: '', alcalinidade: '', acidoCianurico: '' });
-    setProducts({ cloroGranulado: false, algicida: false, clarificante: false, barrilha: false, sulfatoAluminio: false, elevadorAlcalinidade: false, sulfatoCobre: false, redutorPh: false, peroxidoHidrogenio: false, hipoclorito: false, cloroPastilha: false });
     setReportModalOpen(true);
+
+    // Consulta apenas chegada real detectada por GPS (não inicia contagem apenas por abrir a ficha)
+    const effectiveTechId =
+      (isAdmin || isManager) && selectedEmployee ? selectedEmployee : userProfile?.uid;
+    const clientCoordsForTrail = parseCoordinates(client.location);
+    setArrivalsByClient(getAllArrivalRecordsForDate(activeDate));
+    if (clientCoordsForTrail && navigator.onLine) {
+      reconcileArrivalFromServerTrail({
+        routeDate: activeDate,
+        clientId: client.id,
+        clientName: client.name,
+        clientCoords: clientCoordsForTrail,
+        currentCoords: cachedLocationRef.current,
+        employeeId: effectiveTechId,
+      })
+        .then(() => {
+          setArrivalsByClient(getAllArrivalRecordsForDate(activeDate));
+        })
+        .catch(() => {});
+    }
+
+    // Verifica se existe rascunho salvo automaticamente no aparelho para este cliente nesta rota
+    loadReportDraft(client.id, activeDate)
+      .then((savedDraft) => {
+        if (
+          savedDraft &&
+          Array.isArray(savedDraft.poolDrafts) &&
+          savedDraft.poolDrafts.length === poolCount
+        ) {
+          setPoolDrafts(savedDraft.poolDrafts);
+          setActivePoolIdx(
+            Math.min(savedDraft.activePoolIdx || 0, savedDraft.poolDrafts.length - 1)
+          );
+          setNeedsReturn(Boolean(savedDraft.needsReturn));
+          setReturnDate(savedDraft.returnDate || '');
+          setPhotoDate(savedDraft.photoDateIso ? new Date(savedDraft.photoDateIso) : null);
+          if (savedDraft.previousVisitParamsRef) {
+            setPreviousVisitParamsRef(savedDraft.previousVisitParamsRef);
+          }
+          setRestoredDraftTimestamp(savedDraft.updatedAt);
+          draftHydratedRef.current = true;
+          return;
+        }
+        draftHydratedRef.current = true;
+
+        // Se ainda não tínhamos os dados em cache (ex.: visita feita agora em outro aparelho),
+        // busca em segundo plano a última visita concluída deste cliente sem bloquear a abertura
+        if (!appliedFromCache && !client?.isOneOffJob && client?.id && navigator.onLine) {
+          (async () => {
+            try {
+              const { data: latestRows } = await supabase
+                .from('visits')
+                .select('date, created_at, notes')
+                .eq('client_id', client.id)
+                .in('status', ['finalizada', 'realizada'])
+                .order('created_at', { ascending: false })
+                .limit(1);
+
+              const latest = latestRows?.[0];
+              if (!latest?.notes) return;
+
+              const extracted = extractLastVisitPoolParameters(latest.notes, poolCount);
+              if (!extracted.hasAny && !extracted.poolNames.some(Boolean)) return;
+
+              let dateFormatted = 'Anterior';
+              const rawDate = latest.date || latest.created_at;
+              if (rawDate) {
+                const parts = String(rawDate).split('T')[0].split('-');
+                if (parts.length === 3) {
+                  dateFormatted = `${parts[2]}/${parts[1]}`;
+                }
+              }
+
+              if (extracted.hasAny) {
+                setPreviousVisitParamsRef({
+                  dateFormatted,
+                  pools: extracted.pools.map((p) => ({ ...p })),
+                });
+              }
+
+              setPoolDrafts((prev) =>
+                prev.map((draft, idx) => {
+                  const prevParams = extracted.pools[idx];
+                  const savedName = extracted.poolNames[idx];
+                  if (!prevParams && !savedName) return draft;
+                  return {
+                    ...draft,
+                    poolName:
+                      savedName && draft.poolName === `Piscina ${idx + 1}`
+                        ? savedName
+                        : draft.poolName,
+                    parameters: {
+                      cloro: draft.parameters.cloro || prevParams?.cloro || '',
+                      ph: draft.parameters.ph || prevParams?.ph || '',
+                      alcalinidade: draft.parameters.alcalinidade || prevParams?.alcalinidade || '',
+                      acidoCianurico: draft.parameters.acidoCianurico || prevParams?.acidoCianurico || '',
+                    },
+                  };
+                })
+              );
+            } catch (err) {
+              console.warn('[Parâmetros Última Visita] Falha ao carregar referência:', err);
+            }
+          })();
+        }
+      })
+      .catch(() => {
+        draftHydratedRef.current = true;
+      });
+  };
+
+  // Salvamento automático de rascunho em andamento no IndexedDB (protege contra queda de bateria/app)
+  useEffect(() => {
+    if (!reportModalOpen || !selectedClientForReport || !draftHydratedRef.current) return;
+    const hasMeaningfulInput =
+      poolDrafts.some(
+        (d) =>
+          hasChecklistSelection(d.checklist) ||
+          d.photos.length > 0 ||
+          d.notes.trim().length > 0 ||
+          Object.values(d.products).some(Boolean)
+      ) || needsReturn;
+
+    if (!hasMeaningfulInput) return;
+
+    const activeDate = routeDate || getLocalISODate();
+    const timer = window.setTimeout(() => {
+      saveReportDraft({
+        clientId: selectedClientForReport.id,
+        clientName: selectedClientForReport.name || 'Cliente',
+        routeDate: activeDate,
+        poolDrafts,
+        activePoolIdx,
+        needsReturn,
+        returnDate,
+        photoDateIso: photoDate ? photoDate.toISOString() : null,
+        previousVisitParamsRef,
+      }).then(() => {
+        setDraftClientIds((prev) => {
+          if (prev.has(selectedClientForReport.id)) return prev;
+          const next = new Set(prev);
+          next.add(selectedClientForReport.id);
+          return next;
+        });
+      });
+    }, 450);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    reportModalOpen,
+    selectedClientForReport,
+    poolDrafts,
+    activePoolIdx,
+    needsReturn,
+    returnDate,
+    photoDate,
+    previousVisitParamsRef,
+    routeDate,
+  ]);
+
+  const handleDiscardRestoredDraft = async () => {
+    if (!selectedClientForReport) return;
+    const activeDate = routeDate || getLocalISODate();
+    await deleteReportDraft(selectedClientForReport.id, activeDate);
+    setDraftClientIds((prev) => {
+      const next = new Set(prev);
+      next.delete(selectedClientForReport.id);
+      return next;
+    });
+    setRestoredDraftTimestamp(null);
+    const poolCount = getClientPoolCount(selectedClientForReport);
+    const freshDrafts = createPoolDrafts(poolCount);
+    if (previousVisitParamsRef?.pools) {
+      previousVisitParamsRef.pools.forEach((prevParams, idx) => {
+        if (freshDrafts[idx]) {
+          freshDrafts[idx].parameters = { ...prevParams };
+        }
+      });
+    }
+    setPoolDrafts(freshDrafts);
+    setActivePoolIdx(0);
+    setNeedsReturn(false);
+    setReturnDate('');
+    setPhotoDate(null);
+    toast.info('Rascunho descartado. Campos reiniciados com os parâmetros da última visita.');
   };
 
   const compressImage = (file: File): Promise<string> => {
@@ -1857,6 +2281,7 @@ export default function RoutesPage() {
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const targetPoolIdx = activePoolIdx;
 
     try {
       if (!photoDate) {
@@ -1876,7 +2301,13 @@ export default function RoutesPage() {
       }
       
       const compressedBase64 = await compressImage(file);
-      setReportPhotos(prev => [...prev, compressedBase64]);
+      setPoolDrafts(prev =>
+        prev.map((draft, idx) =>
+          idx === targetPoolIdx
+            ? { ...draft, photos: [...draft.photos, compressedBase64] }
+            : draft
+        )
+      );
     } catch (error) {
       console.error("Erro ao processar imagem:", error);
       alert("Erro ao processar a imagem. Tente novamente.");
@@ -1888,6 +2319,12 @@ export default function RoutesPage() {
   const handleSubmitReport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedClientForReport || !userProfile) return;
+    if (!allPoolsCompleted) {
+      if (incompletePoolIndices.length > 0) {
+        setActivePoolIdx(incompletePoolIndices[0]);
+      }
+      return;
+    }
     setConfirmSendReportPopupOpen(true);
   };
 
@@ -1895,14 +2332,34 @@ export default function RoutesPage() {
     setConfirmSendReportPopupOpen(false);
     if (!selectedClientForReport || !userProfile) return;
     
-    // Captura o cliente em uma constante para evitar erros de referência nula
+    // Captura o cliente e os relatórios por piscina em constantes para evitar perda de referência
     const targetClient = { ...selectedClientForReport };
-    const currentReportPhotos = [...reportPhotos];
+    const reportSnapshot = poolDrafts.map(d => ({
+      ...d,
+      photos: [...d.photos],
+      checklist: { ...d.checklist },
+      parameters: { ...d.parameters },
+      products: { ...d.products },
+    }));
+    const isMultiPoolSubmission = reportSnapshot.length > 1;
+    const {
+      finalNotes,
+      flatPhotos: currentReportPhotos,
+      photoMeta,
+      summaryPlainNotes,
+    } = buildVisitReportPayload(reportSnapshot);
+    const poolParametersSummary: OfflinePoolParametersSummary[] = reportSnapshot.map((d, idx) => ({
+      poolName: d.poolName || `Piscina ${idx + 1}`,
+      cloro: d.parameters.cloro || '',
+      ph: d.parameters.ph || '',
+      alcalinidade: d.parameters.alcalinidade || '',
+      acidoCianurico: d.parameters.acidoCianurico || '',
+    }));
     setSubmittingReport(true);
 
-    // Upload prévio das fotos para obter URLs públicas permanentes
+    // Upload prévio das fotos (somente quando online — offline guarda comprimido no IndexedDB)
     let uploadedPhotoUrls: string[] = [];
-    if (currentReportPhotos.length > 0) {
+    if (navigator.onLine && currentReportPhotos.length > 0) {
       try {
         const uploadPromises = currentReportPhotos.map(async (photo) => {
           try {
@@ -1912,8 +2369,7 @@ export default function RoutesPage() {
             return photo.startsWith('http') ? photo : '';
           }
         });
-        const results = await Promise.all(uploadPromises);
-        uploadedPhotoUrls = results.filter(Boolean);
+        uploadedPhotoUrls = await Promise.all(uploadPromises);
       } catch (uploadAllErr) {
         console.warn('[Fotos Relatório] Falha no upload paralelo de fotos:', uploadAllErr);
       }
@@ -2002,29 +2458,40 @@ export default function RoutesPage() {
           // MENSAGEM ESPECÍFICA PARA SERVIÇO AVULSO (SEM PORTAL)
           // ========================================================
           const bizData = await getPersistentBusinessData(adminId);
-          const pixKey = bizData.pixKey || currentSettings.pixKey || '37666108000128';
-          const pixReceiver = bizData.pixReceiverName || currentSettings.pixReceiverName || 'Renivaldo Servin dos Santos Ltda ';
+          const pixKey = (bizData.pixKey || currentSettings.pixKey || '').trim();
+          const pixReceiver = (bizData.pixReceiverName || currentSettings.pixReceiverName || '').trim();
+          const companyLabel = (currentSettings.companyName || 'nossa equipe').trim();
           const jobPrice = targetClient.price ? Number(targetClient.price) : 0;
-          const techName = userProfile?.name || 'Técnico RS Piscinas';
+          const techName = userProfile?.name || 'Técnico';
           const clientFirstName = (targetClient.name || 'Cliente').split(' ')[0];
 
           let avulsoMsg = `Olá, *${clientFirstName}*! 😊\n\n`;
-          avulsoMsg += `Passando para avisar que a manutenção na sua piscina foi concluída com sucesso pela *RS Piscinas*! 💦✨\n\n`;
+          avulsoMsg += `Passando para avisar que a manutenção na sua piscina foi concluída com sucesso pela *${companyLabel}*! 💦✨\n\n`;
           avulsoMsg += `👨‍🔧 *Técnico responsável:* ${techName}\n`;
           avulsoMsg += `📅 *Data:* ${new Date().toLocaleDateString('pt-BR')}\n`;
 
           if (jobPrice > 0) {
             avulsoMsg += `\n💰 *Valor do Serviço:* R$ ${jobPrice.toFixed(2).replace('.', ',')}\n`;
-            avulsoMsg += `🔑 *Chave PIX (CNPJ):* ${pixKey}\n`;
-            avulsoMsg += `👤 *Favorecido:* ${pixReceiver}\n`;
+            if (pixKey) {
+              avulsoMsg += `🔑 *Chave PIX:* ${pixKey}\n`;
+            }
+            if (pixReceiver) {
+              avulsoMsg += `👤 *Favorecido:* ${pixReceiver}\n`;
+            }
             avulsoMsg += `_Por gentileza, envie o comprovante de pagamento respondendo a esta mensagem._\n`;
           }
 
           // Inclusão dos links diretos das fotos da piscina na mensagem
-          if (uploadedPhotoUrls.length > 0) {
+          const validUploadedLinks = uploadedPhotoUrls
+            .map((url, idx) => ({ url, meta: photoMeta[idx], idx }))
+            .filter(item => Boolean(item.url));
+          if (validUploadedLinks.length > 0) {
             avulsoMsg += `\n📸 *Fotos do Atendimento:*\n`;
-            uploadedPhotoUrls.forEach((url, i) => {
-              avulsoMsg += `• Foto ${i + 1}: ${url}\n`;
+            validUploadedLinks.forEach(({ url, meta, idx }) => {
+              const label = isMultiPoolSubmission && meta
+                ? `${meta.poolName} - Foto ${meta.photoNumberInPool}`
+                : `Foto ${idx + 1}`;
+              avulsoMsg += `• ${label}: ${url}\n`;
             });
           }
 
@@ -2056,6 +2523,14 @@ export default function RoutesPage() {
         const primaryPhotoUrl = uploadedPhotoUrls[0] || undefined;
         const hasPhotos = !!(primaryPhotoBase64 || primaryPhotoUrl);
 
+        const getExtraPhotoCaption = (i: number, withBrand: boolean) => {
+          const meta = photoMeta[i];
+          if (isMultiPoolSubmission && meta) {
+            return `📸 ${meta.poolName} (Foto ${meta.photoNumberInPool})${withBrand ? ' - RS Piscinas' : ''}`;
+          }
+          return `📸 Foto ${i + 1} do Atendimento${withBrand ? ' - RS Piscinas' : ''}`;
+        };
+
         if (currentSettings.useSmsForReports) {
           await supabase.from('sms_queue').insert({
             admin_id: adminId,
@@ -2071,9 +2546,10 @@ export default function RoutesPage() {
           let sent = false;
           try {
             const sendUrl = getApiUrl('/api/chat/send');
+            const sendHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
             const apiRes = await fetch(sendUrl, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: sendHeaders,
               body: JSON.stringify({
                 text: message,
                 clientPhone: cleanPhone,
@@ -2099,9 +2575,9 @@ export default function RoutesPage() {
                       const extraPhotoMsgId = `visit_rep_photo_${targetClient.id}_${i}_${Date.now()}`;
                       await fetch(sendUrl, {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: sendHeaders,
                         body: JSON.stringify({
-                          text: `📸 Foto ${i + 1} do Atendimento - RS Piscinas`,
+                          text: getExtraPhotoCaption(i, true),
                           clientPhone: cleanPhone,
                           clientId: targetClient.id,
                           waSettings: currentSettings,
@@ -2129,19 +2605,19 @@ export default function RoutesPage() {
               if (effectiveProvider === 'astracalls') {
                 await sendAstraCallsMessage(cleanPhone, message, currentSettings, reportMsgClientId, primaryPhotoBase64, hasPhotos ? 'image/jpeg' : undefined);
                 for (let i = 1; i < currentReportPhotos.length; i++) {
-                  await sendAstraCallsMessage(cleanPhone, `📸 Foto ${i + 1} do Atendimento`, currentSettings, `extra_photo_${i}_${Date.now()}`, currentReportPhotos[i], 'image/jpeg').catch(() => {});
+                  await sendAstraCallsMessage(cleanPhone, getExtraPhotoCaption(i, false), currentSettings, `extra_photo_${i}_${Date.now()}`, currentReportPhotos[i], 'image/jpeg').catch(() => {});
                 }
                 sent = true;
               } else if (effectiveProvider === 'meta') {
                 await sendMetaMessage(clientPhone, message, currentSettings, reportMsgClientId, primaryPhotoBase64, hasPhotos ? 'image/jpeg' : undefined);
                 for (let i = 1; i < currentReportPhotos.length; i++) {
-                  await sendMetaMessage(clientPhone, `📸 Foto ${i + 1} do Atendimento`, currentSettings, `extra_photo_${i}_${Date.now()}`, currentReportPhotos[i], 'image/jpeg').catch(() => {});
+                  await sendMetaMessage(clientPhone, getExtraPhotoCaption(i, false), currentSettings, `extra_photo_${i}_${Date.now()}`, currentReportPhotos[i], 'image/jpeg').catch(() => {});
                 }
                 sent = true;
               } else if (effectiveProvider === 'evolution') {
                 await sendEvolutionMessage(clientPhone, message, currentSettings, reportMsgClientId, primaryPhotoBase64, hasPhotos ? 'image/jpeg' : undefined);
                 for (let i = 1; i < currentReportPhotos.length; i++) {
-                  await sendEvolutionMessage(clientPhone, `📸 Foto ${i + 1} do Atendimento`, currentSettings, `extra_photo_${i}_${Date.now()}`, currentReportPhotos[i], 'image/jpeg').catch(() => {});
+                  await sendEvolutionMessage(clientPhone, getExtraPhotoCaption(i, false), currentSettings, `extra_photo_${i}_${Date.now()}`, currentReportPhotos[i], 'image/jpeg').catch(() => {});
                 }
                 sent = true;
               }
@@ -2185,112 +2661,134 @@ export default function RoutesPage() {
         || (userProfile?.role === 'admin' ? userProfile?.uid : '698dfcdd-7c91-4df5-aaee-eae9e67f15ae');
       const finalVisitDate = photoDate ? photoDate.toISOString() : new Date().toISOString();
       const activeRouteDate = routeDate || getLocalISODate();
-      
-      
-      const checkedItems = [];
-      if (checklist.peneirar) checkedItems.push('A piscina foi peneirada');
-      if (checklist.escovar) checkedItems.push('As paredes da piscina foram escovadas');
-      if (checklist.aspirar) checkedItems.push('A piscina foi aspirada');
-      if (checklist.lavarFiltro) checkedItems.push('O filtro da piscina foi limpo');
-      if (checklist.lavarCapa) checkedItems.push('A capa da piscina foi lavada');
-      if (checklist.limparBordas) checkedItems.push('As bordas da piscina foram limpas');
-      if (checklist.decantar) checkedItems.push('A piscina foi decantada');
-      if (checklist.motorLigado) checkedItems.push('O motor ficou ligado filtrando');
-      if (checklist.ausente) checkedItems.push('Cliente ausente, não foi possivel executar o serviço.');
-      
-      
-    // Fechamento Automático do Chat e Exclusão Total das Mensagens do Banco de Dados
-    try {
-      fetch(getApiUrl('/api/chat/close'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clientId: targetClient.id })
-      }).catch(() => {});
+      const resolvedEmployeeId =
+        (isAdmin || isManager) && selectedEmployee
+          ? selectedEmployee
+          : (userProfile?.uid || targetClient.employee_id || adminId || '698dfcdd-7c91-4df5-aaee-eae9e67f15ae');
 
-      const { data: clientSessions } = await supabase
-        .from('chat_sessions')
-        .select('id')
-        .eq('client_id', targetClient.id);
-
-      if (clientSessions && clientSessions.length > 0) {
-        const sIds = clientSessions.map((s: any) => s.id);
-        await supabase.from('chat_messages').delete().in('session_id', sIds);
-        await supabase.from('chat_sessions')
-          .update({ 
-            status: 'closed',
-            closed_at: new Date().toISOString() 
-          })
-          .in('id', sIds);
+      // Reconcilia chegada GPS (local ou rastro em 2º plano) e calcula o tempo total de limpeza
+      const targetClientCoords = parseCoordinates(targetClient.location);
+      let arrivalRecord = getClientArrivalRecord(activeRouteDate, targetClient.id);
+      if (
+        (!arrivalRecord || arrivalRecord.source !== 'gps_geofence') &&
+        targetClientCoords &&
+        navigator.onLine
+      ) {
+        try {
+          arrivalRecord = await reconcileArrivalFromServerTrail({
+            routeDate: activeRouteDate,
+            clientId: targetClient.id,
+            clientName: targetClient.name,
+            clientCoords: targetClientCoords,
+            currentCoords: locationData,
+            employeeId: resolvedEmployeeId,
+          });
+        } catch {}
       }
-      queryClient.setQueryData(['chat-messages', targetClient.id], []);
-      queryClient.invalidateQueries({ queryKey: ['chat-messages', targetClient.id] });
-      queryClient.invalidateQueries({ queryKey: ['chat-session', targetClient.id] });
-    } catch(e) {
-      console.error("Error closing chat session and deleting messages:", e);
-    }
 
-            const checklistText = checkedItems.length > 0 ? `\n\nTarefas realizadas:\n- ${checkedItems.join('\n- ')}` : '';
-      
-      const paramItems = [];
-      if (parameters.cloro) paramItems.push(`Cloro: ${parameters.cloro}`);
-      if (parameters.ph) paramItems.push(`pH: ${parameters.ph}`);
-      if (parameters.alcalinidade) paramItems.push(`Alcalinidade: ${parameters.alcalinidade}`);
-      if (parameters.acidoCianurico) paramItems.push(`Ácido Cianúrico: ${parameters.acidoCianurico}`);
-      const paramText = paramItems.length > 0 ? `\n\nParâmetros da Água:\n- ${paramItems.join('\n- ')}` : '';
-      
-      const prodItems = [];
-      if (products.cloroGranulado) prodItems.push('Cloro Granulado');
-      if (products.algicida) prodItems.push('Algicida');
-      if (products.clarificante) prodItems.push('Clarificante');
-      if (products.barrilha) prodItems.push('Barrilha');
-      if (products.sulfatoAluminio) prodItems.push('Sulfato de alumínio');
-      if (products.elevadorAlcalinidade) prodItems.push('Elevador de Alcalinidade');
-      if (products.sulfatoCobre) prodItems.push('Sulfato de cobre');
-      if (products.redutorPh) prodItems.push('Redutor de pH');
-      if (products.peroxidoHidrogenio) prodItems.push('Peróxido de Hidrogênio');
-      if (products.hipoclorito) prodItems.push('Hipoclorito');
-      if (products.cloroPastilha) prodItems.push('Cloro Pastilha');
-      const prodText = prodItems.length > 0 ? `\n\nProdutos Utilizados:\n- ${prodItems.join('\n- ')}` : '';
+      const enrichedLocation = buildEnrichedVisitLocation({
+        finishCoords: locationData,
+        clientCoords: targetClientCoords,
+        arrivalRecord,
+        finishedAtIso: finalVisitDate,
+        routeDate: activeRouteDate,
+        clientId: targetClient.id,
+        employeeId: resolvedEmployeeId,
+      });
 
-      const finalNotes = reportNotes.trim() + checklistText + paramText + prodText;
-      
+      // Fechamento Automático do Chat e Exclusão Total das Mensagens (somente quando online; offline fecha ao sincronizar)
+      if (navigator.onLine) {
+        try {
+          const closeHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
+          fetch(getApiUrl('/api/chat/close'), {
+            method: 'POST',
+            headers: closeHeaders,
+            body: JSON.stringify({ clientId: targetClient.id })
+          }).catch(() => {});
+
+          const { data: clientSessions } = await supabase
+            .from('chat_sessions')
+            .select('id')
+            .eq('client_id', targetClient.id);
+
+          if (clientSessions && clientSessions.length > 0) {
+            const sIds = clientSessions.map((s: any) => s.id);
+            await supabase.from('chat_messages').delete().in('session_id', sIds);
+            await supabase.from('chat_sessions')
+              .update({ 
+                status: 'closed',
+                closed_at: new Date().toISOString() 
+              })
+              .in('id', sIds);
+          }
+          queryClient.setQueryData(['chat-messages', targetClient.id], []);
+          queryClient.invalidateQueries({ queryKey: ['chat-messages', targetClient.id] });
+          queryClient.invalidateQueries({ queryKey: ['chat-session', targetClient.id] });
+        } catch(e) {
+          console.error("Error closing chat session and deleting messages:", e);
+        }
+      }
+
       const payload = {
         adminId,
         clientId: targetClient.id,
         clientName: targetClient.name,
+        clientPhone: targetClient.phone || '',
+        clientLocalPhone: targetClient.local_phone || '',
+        clientUserPhone: targetClient.user_phone || '',
+        clientHadLocation: Boolean(targetClient.location),
+        clientPrice: targetClient.price ? Number(targetClient.price) : undefined,
+        extraVisitsRaw: Array.isArray(targetClient.extra_visits) ? targetClient.extra_visits : undefined,
         techName: userProfile?.name || 'Colaborador',
-        employeeId: (isAdmin || isManager) && selectedEmployee 
-          ? selectedEmployee 
-          : (userProfile?.uid || targetClient.employee_id || adminId || '698dfcdd-7c91-4df5-aaee-eae9e67f15ae'),
+        employeeId: resolvedEmployeeId,
         date: finalVisitDate,
         time: activeRouteDate,
         notes: finalNotes,
-        photoUrls: reportPhotos,
-        location: locationData,
-        isOneOffJob: targetClient.isOneOffJob,
+        summaryPlainNotes,
+        photoUrls: currentReportPhotos,
+        photoMeta,
+        poolCount: reportSnapshot.length,
+        poolParametersSummary,
+        location: enrichedLocation,
+        isOneOffJob: Boolean(targetClient.isOneOffJob),
         needsReturn,
-        returnDate
+        returnDate,
+        sendWhatsApp,
       };
       
-      const handleSaveOffline = () => {
-         const offlineVisits = JSON.parse(localStorage.getItem('offlineVisits') || '[]');
-         offlineVisits.push(payload);
-         localStorage.setItem('offlineVisits', JSON.stringify(offlineVisits));
-         alert("Você está offline ou ocorreu um erro de conexão. A visita foi salva localmente e será sincronizada automaticamente.");
+      const handleSaveOffline = async (errorReason?: string) => {
+        await enqueueOfflineVisit({
+          ...payload,
+          lastError: errorReason,
+        });
+        recordVisitFinishedForGeofence({
+          routeDate: activeRouteDate,
+          clientId: targetClient.id,
+          finishedAtIso: finalVisitDate,
+          finishCoords: locationData,
+          clientCoords: targetClientCoords,
+          employeeId: resolvedEmployeeId,
+          finishedRemotely: Boolean(enrichedLocation?.finishedRemotely),
+        });
+        toast.info(
+          `Visita de ${targetClient.name}, parâmetros e ${currentReportPhotos.length} foto(s) salvos com segurança no aparelho. O envio será automático assim que o sinal voltar.`,
+          'Salvo em modo offline'
+        );
       };
 
       let savedToDb = false;
       let recordedVisitId: string | null = null;
 
       if (!navigator.onLine) {
-         handleSaveOffline();
+         await handleSaveOffline();
       } else {
         try {
           if (targetClient.isOneOffJob) {
             // Avulso Update
             let fullReport = finalNotes;
-            if (uploadedPhotoUrls.length > 0) {
-              fullReport += `\n\n📸 Fotos do Atendimento:\n` + uploadedPhotoUrls.map((u, i) => `• Foto ${i + 1}: ${u}`).join('\n');
+            const validLinks = uploadedPhotoUrls.filter(Boolean);
+            if (validLinks.length > 0) {
+              fullReport += `\n\n📸 Fotos do Atendimento:\n` + validLinks.map((u, i) => `• Foto ${i + 1}: ${u}`).join('\n');
             }
             const { error: oneOffError } = await supabase.from('oneoffjobs').update({
               status: needsReturn ? 'em_andamento' : 'concluido',
@@ -2304,9 +2802,10 @@ export default function RoutesPage() {
             
             if (!needsReturn) {
               try {
+                const oneOffCloseHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
                 await fetch(getApiUrl('/api/chat/close'), {
                    method: 'POST',
-                   headers: { 'Content-Type': 'application/json' },
+                   headers: oneOffCloseHeaders,
                    body: JSON.stringify({ clientId: targetClient.id })
                 });
               } catch(e) { console.error(e); }
@@ -2328,8 +2827,8 @@ export default function RoutesPage() {
                 date: finalVisitDate,
                 time: activeRouteDate,
                 notes: finalNotes,
-                photo_urls: reportPhotos,
-                location: locationData,
+                photo_urls: currentReportPhotos,
+                location: enrichedLocation,
                 status: 'realizada'
               }).eq('id', existingAgendada[0].id);
               if (updateErr) throw updateErr;
@@ -2342,8 +2841,8 @@ export default function RoutesPage() {
                 date: finalVisitDate,
                 time: activeRouteDate,
                 notes: finalNotes,
-                photo_urls: reportPhotos,
-                location: locationData,
+                photo_urls: currentReportPhotos,
+                location: enrichedLocation,
                 status: 'realizada'
               }).select('id');
               if (insertErr) throw insertErr;
@@ -2369,9 +2868,10 @@ export default function RoutesPage() {
 
             if (!needsReturn) {
               try {
+                const visitCloseHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
                 await fetch(getApiUrl('/api/chat/close'), {
                    method: 'POST',
-                   headers: { 'Content-Type': 'application/json' },
+                   headers: visitCloseHeaders,
                    body: JSON.stringify({ clientId: targetClient.id })
                 });
               } catch(e) {}
@@ -2392,8 +2892,8 @@ export default function RoutesPage() {
                      date: finalVisitDate,
                      time: originalDate,
                      notes: `[SERVIÇO REALIZADO NO DIA ${activeRouteDate.split('-').reverse().join('/')}]\n\n` + finalNotes,
-                     photo_urls: reportPhotos,
-                     location: locationData,
+                     photo_urls: currentReportPhotos,
+                     location: enrichedLocation,
                      status: 'realizada'
                    });
                    
@@ -2412,7 +2912,7 @@ export default function RoutesPage() {
               }).eq('id', targetClient.id);
             } catch (e) {}
 
-            // Cleanup old visits (keep only the 3 most recent)
+            // Cleanup old visits (keep the 60 most recent per client so monthly reports stay accurate)
             try {
               const { data: visitsData } = await supabase.from('visits')
                 .select('id, date')
@@ -2420,8 +2920,8 @@ export default function RoutesPage() {
                 .eq('admin_id', adminId)
                 .order('date', { ascending: false });
               
-              if (visitsData && visitsData.length > 3) {
-                const toDelete = visitsData.slice(3).map(v => v.id);
+              if (visitsData && visitsData.length > 60) {
+                const toDelete = visitsData.slice(60).map(v => v.id);
                 for (const id of toDelete) {
                    try {
                      await supabase.from('chat_sessions').update({ visit_id: null }).eq('visit_id', id);
@@ -2431,6 +2931,16 @@ export default function RoutesPage() {
               }
             } catch (cleanupErr) {}
           }
+
+          recordVisitFinishedForGeofence({
+            routeDate: activeRouteDate,
+            clientId: targetClient.id,
+            finishedAtIso: finalVisitDate,
+            finishCoords: locationData,
+            clientCoords: targetClientCoords,
+            employeeId: resolvedEmployeeId,
+            finishedRemotely: Boolean(enrichedLocation?.finishedRemotely),
+          });
 
           // Trigger Push Notification alert to administrator (garante entrega antes de abrir WhatsApp)
           if (adminId && savedToDb) {
@@ -2443,7 +2953,7 @@ export default function RoutesPage() {
                 techName: userProfile?.name || 'Colaborador',
                 visitId: recordedVisitId || `${targetClient.id}_${activeRouteDate || Date.now()}`,
                 type: targetClient.isOneOffJob ? 'job' : 'visit',
-                notes: reportNotes
+                notes: summaryPlainNotes
               });
               console.log('[Push] Notificação de atendimento despachada com sucesso para o admin.');
             } catch (e) {
@@ -2453,24 +2963,68 @@ export default function RoutesPage() {
 
           // Dispara envio do WhatsApp em segundo plano APÓS a visita estar salva e o push ter sido despachado
           handleWhatsApp();
-        } catch (dbError) {
+        } catch (dbError: any) {
           console.error("Database error in processReportSubmission:", dbError);
           if (!savedToDb) {
-            handleSaveOffline();
+            await handleSaveOffline(dbError?.message || 'Oscilação de sinal durante o envio');
           }
         }
       }
 
-      // Update local state to mark as completed
-      
+      // Remove rascunho local do cliente agora que a visita foi registrada (online ou na fila offline)
+      await deleteReportDraft(targetClient.id, activeRouteDate);
+      setDraftClientIds((prev) => {
+        if (!prev.has(targetClient.id)) return prev;
+        const next = new Set(prev);
+        next.delete(targetClient.id);
+        return next;
+      });
+      setRestoredDraftTimestamp(null);
+
+      // Atualiza estado local (concluída + resumo/parâmetros da última visita para continuidade offline)
+      const todayParts = activeRouteDate.split('-');
+      const shortDateLabel =
+        todayParts.length === 3 ? `${todayParts[2]}/${todayParts[1]}` : 'Hoje';
+      const nextLastVisitEntry = {
+        dateFormatted: shortDateLabel,
+        techName: (userProfile?.name || 'Técnico').split(' ')[0],
+        summary: summaryPlainNotes || 'Atendimento registrado',
+        rawNotes: finalNotes,
+      };
+
       queryClient.setQueryData(['routeData', routeDate, selectedEmployee, selectedDay, userProfile?.uid, generated], (old: any) => {
         if (!old) return old;
         const nextSet = new Set(old.completed);
         nextSet.add(targetClient.id);
-        return { ...old, completed: nextSet };
+        return {
+          ...old,
+          completed: nextSet,
+          lastVisitByClient: {
+            ...(old.lastVisitByClient || {}),
+            [targetClient.id]: nextLastVisitEntry,
+          },
+        };
       });
-      queryClient.invalidateQueries({ queryKey: ['routeData'] });
 
+      // Atualiza também o snapshot offline no IndexedDB para resistir a recarregamentos sem sinal
+      if (selectedEmployee && routeDate) {
+        const currentSnap = await loadRouteSnapshot(adminId, selectedEmployee, routeDate);
+        if (currentSnap) {
+          const nextCompleted = Array.from(new Set([...(currentSnap.completed || []), targetClient.id]));
+          await saveRouteSnapshot({
+            ...currentSnap,
+            completed: nextCompleted,
+            lastVisitByClient: {
+              ...(currentSnap.lastVisitByClient || {}),
+              [targetClient.id]: nextLastVisitEntry,
+            },
+          });
+        }
+      }
+
+      if (navigator.onLine) {
+        queryClient.invalidateQueries({ queryKey: ['routeData'] });
+      }
       
       setReportModalOpen(false);
       setSelectedClientForReport(null);
@@ -2500,19 +3054,73 @@ export default function RoutesPage() {
               </p>
             </div>
           </div>
-          <button
-            onClick={async () => {
-              setGenerated(true);
-              await queryClient.invalidateQueries({ queryKey: ['routeData'] });
-              await refetch();
-            }}
-            disabled={isFetching}
-            className="flex items-center justify-center bg-white border border-[#D8D0E8] text-[#5B21B6] px-4 py-2.5 rounded-lg hover:bg-[#F5F0FF] active:bg-[#EFEBF7] transition-all shadow-xs font-semibold text-sm shrink-0 disabled:opacity-60 cursor-pointer"
-            title="Atualizar rota e visitas agora"
-          >
-            <RefreshCw size={16} className={`mr-2 text-[#6B21A8] ${isFetching ? 'animate-spin' : ''}`} />
-            {isFetching ? 'Atualizando Rota...' : 'Atualizar Rota'}
-          </button>
+          <div className="flex items-center flex-wrap gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handlePrepareRouteOffline}
+              disabled={preparingOffline || (!offlineSyncState.isOnline && !offlineSnapshotSavedAt)}
+              className={`flex items-center justify-center px-3.5 py-2.5 rounded-lg transition-all shadow-xs font-semibold text-xs sm:text-sm shrink-0 cursor-pointer border ${
+                !offlineSyncState.isOnline
+                  ? 'bg-amber-50 border-amber-300 text-amber-900'
+                  : offlineSnapshotSavedAt
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                  : 'bg-[#F5F0FF] border-[#D8D0E8] text-[#5B21B6] hover:bg-[#EDE9FE]'
+              } disabled:opacity-60`}
+              title="Salva a rota de hoje, avisos e parâmetros da última visita no aparelho para uso sem sinal"
+            >
+              {!offlineSyncState.isOnline ? (
+                <>
+                  <WifiOff size={15} className="mr-1.5 text-amber-700" />
+                  <span>
+                    Modo Offline
+                    {offlineSnapshotSavedAt
+                      ? ` (${new Date(offlineSnapshotSavedAt).toLocaleTimeString('pt-BR', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })})`
+                      : ''}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <HardDriveDownload
+                    size={15}
+                    className={`mr-1.5 ${
+                      preparingOffline
+                        ? 'animate-bounce text-[#6B21A8]'
+                        : offlineSnapshotSavedAt
+                        ? 'text-emerald-700'
+                        : 'text-[#6B21A8]'
+                    }`}
+                  />
+                  <span>
+                    {preparingOffline
+                      ? 'Salvando Offline...'
+                      : offlineSnapshotSavedAt
+                      ? `Offline Pronto (${new Date(offlineSnapshotSavedAt).toLocaleTimeString(
+                          'pt-BR',
+                          { hour: '2-digit', minute: '2-digit' }
+                        )})`
+                      : 'Preparar Offline'}
+                  </span>
+                </>
+              )}
+            </button>
+
+            <button
+              onClick={async () => {
+                setGenerated(true);
+                await queryClient.invalidateQueries({ queryKey: ['routeData'] });
+                await refetch();
+              }}
+              disabled={isFetching || !offlineSyncState.isOnline}
+              className="flex items-center justify-center bg-white border border-[#D8D0E8] text-[#5B21B6] px-4 py-2.5 rounded-lg hover:bg-[#F5F0FF] active:bg-[#EFEBF7] transition-all shadow-xs font-semibold text-xs sm:text-sm shrink-0 disabled:opacity-60 cursor-pointer"
+              title="Atualizar rota e visitas agora"
+            >
+              <RefreshCw size={15} className={`mr-2 text-[#6B21A8] ${isFetching ? 'animate-spin' : ''}`} />
+              {isFetching ? 'Atualizando...' : 'Atualizar Rota'}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -2938,6 +3546,8 @@ export default function RoutesPage() {
                 }
 
                 return filteredRouteClients.map((client, index) => {
+                  const pendingOfflineVisit = pendingOfflineVisitsByClient[client.id];
+                  const hasSavedDraft = draftClientIds.has(client.id);
                   const isCompleted = completedVisitsOnRouteDate.has(client.id);
                   const isFutureRoute = routeDate > getLocalISODate();
                   const isSelectedForAnticipation = selectedForAnticipation.has(client.id);
@@ -2950,7 +3560,7 @@ export default function RoutesPage() {
                       onClick={() => {
                         setHighlightedClientId(client.id);
                         if (isFutureRoute && !isCompleted && !isAdmin && !isManager) {
-                          alert('A data da rota ainda não chegou. Não é possível preencher a visita antecipadamente.');
+                          toast.warning('A data da rota ainda não chegou. Não é possível preencher a visita antecipadamente.');
                           return;
                         }
                         handleOpenReport(client);
@@ -2964,13 +3574,15 @@ export default function RoutesPage() {
                       }}
                       transition={{ duration: 0.3 }}
                       className={`border rounded-xl p-4 flex items-start transition-all relative ${
-                        isCompleted 
-                          ? 'border-emerald-200 bg-emerald-50/60 cursor-default' 
-                          : isFutureRoute && !isAdmin && !isManager
-                            ? 'border-[#E6E2F0] bg-[#FAF9FC] opacity-80 cursor-not-allowed'
-                            : isSelectedForAnticipation
-                              ? 'border-orange-300 bg-orange-50'
-                              : 'border-[#E6E2F0] bg-white hover:border-[#7C3AED]/50 hover:bg-[#FAF8FF] shadow-2xs cursor-pointer'
+                        pendingOfflineVisit
+                          ? 'border-amber-300 bg-amber-50/70 cursor-default'
+                          : isCompleted 
+                            ? 'border-emerald-200 bg-emerald-50/60 cursor-default' 
+                            : isFutureRoute && !isAdmin && !isManager
+                              ? 'border-[#E6E2F0] bg-[#FAF9FC] opacity-80 cursor-not-allowed'
+                              : isSelectedForAnticipation
+                                ? 'border-orange-300 bg-orange-50'
+                                : 'border-[#E6E2F0] bg-white hover:border-[#7C3AED]/50 hover:bg-[#FAF8FF] shadow-2xs cursor-pointer'
                       }`}
                     >
                       {(routeDate === getLocalISODate() || ((isAdmin || isManager) && routeDate > getLocalISODate())) && !isCompleted && !isOrderingMode && (
@@ -2991,10 +3603,24 @@ export default function RoutesPage() {
                       )}
                       <motion.div 
                         layout
-                        className={`${isCompleted ? 'bg-emerald-500 text-white' : 'bg-[#F3E8FF] text-[#6B21A8]'} font-extrabold w-8 h-8 rounded-full flex items-center justify-center shrink-0 mr-4 text-sm`}
+                        className={`${
+                          pendingOfflineVisit
+                            ? 'bg-amber-500 text-white'
+                            : isCompleted
+                            ? 'bg-emerald-500 text-white'
+                            : 'bg-[#F3E8FF] text-[#6B21A8]'
+                        } font-extrabold w-8 h-8 rounded-full flex items-center justify-center shrink-0 mr-4 text-sm`}
                       >
                         <AnimatePresence mode="wait">
-                          {isCompleted ? (
+                          {pendingOfflineVisit ? (
+                            <motion.div
+                              key="offline-pending"
+                              initial={{ scale: 0 }}
+                              animate={{ scale: 1 }}
+                            >
+                              <CloudUpload size={16} className="text-white" />
+                            </motion.div>
+                          ) : isCompleted ? (
                             <motion.div
                               key="checkmark"
                               initial={{ scale: 0, rotate: -180 }}
@@ -3037,6 +3663,28 @@ export default function RoutesPage() {
                                 <Navigation size={10} className="rotate-45 text-[#6B21A8]" /> A caminho ({onTheWayNotified[client.id]})
                               </span>
                             )}
+
+                            {!isCompleted && arrivalsByClient[client.id] && (() => {
+                              const arr = arrivalsByClient[client.id];
+                              const isGps = arr.source === 'gps_geofence' || arr.source === 'gps_background_trail';
+                              if (!isGps) return null;
+                              const hasLeftSite = Boolean(arr.leftZoneAt);
+                              const elapsedSec = Math.max(
+                                0,
+                                Math.round((liveTimerTick - new Date(arr.arrivedAt).getTime()) / 1000)
+                              );
+                              return (
+                                <span
+                                  className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full whitespace-nowrap"
+                                  title={`${getArrivalSourceLabel(arr.source)} · Chegada às ${formatTimeHHMM(arr.arrivedAt)}`}
+                                >
+                                  <Clock size={11} className="text-emerald-600 shrink-0" />
+                                  {hasLeftSite
+                                    ? `Chegou ${formatTimeHHMM(arr.arrivedAt)} (GPS)`
+                                    : `Chegou ${formatTimeHHMM(arr.arrivedAt)} · ${formatCleaningDuration(elapsedSec, 'seconds')}`}
+                                </span>
+                              );
+                            })()}
 
                             {/* Botão de Ligação */}
                             <button
@@ -3215,7 +3863,61 @@ export default function RoutesPage() {
                           </div>
                         )}
                         
-                        {isCompleted ? (
+                        {pendingOfflineVisit ? (
+                          <div className="mt-3 space-y-2">
+                            <div className="flex items-center flex-wrap gap-2">
+                              <span
+                                className={`inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold px-3 py-1 rounded-full ${
+                                  pendingOfflineVisit.status === 'error'
+                                    ? 'text-red-800 bg-red-100 border border-red-200'
+                                    : 'text-amber-900 bg-amber-100 border border-amber-300/80'
+                                }`}
+                              >
+                                <CloudUpload size={14} />
+                                {pendingOfflineVisit.status === 'syncing'
+                                  ? 'Sincronizando visita...'
+                                  : pendingOfflineVisit.status === 'error'
+                                  ? 'Salva offline · Erro ao enviar'
+                                  : 'Salva offline · Aguardando sinal'}
+                              </span>
+                              {pendingOfflineVisit.photoUrls.length > 0 && (
+                                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#5B21B6] bg-white border border-[#E6E2F0] px-2.5 py-1 rounded-full">
+                                  <Camera size={12} />
+                                  {pendingOfflineVisit.photoUrls.length} foto
+                                  {pendingOfflineVisit.photoUrls.length > 1 ? 's' : ''} no aparelho
+                                </span>
+                              )}
+                            </div>
+                            {pendingOfflineVisit.poolParametersSummary &&
+                              pendingOfflineVisit.poolParametersSummary.some(
+                                (p) => p.cloro || p.ph || p.alcalinidade || p.acidoCianurico
+                              ) && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {pendingOfflineVisit.poolParametersSummary
+                                    .filter(
+                                      (p) =>
+                                        p.cloro || p.ph || p.alcalinidade || p.acidoCianurico
+                                    )
+                                    .map((p, idx) => (
+                                      <span
+                                        key={idx}
+                                        className="inline-flex items-center gap-1.5 text-[11px] font-mono bg-white border border-amber-200 text-amber-950 px-2 py-0.5 rounded-md"
+                                      >
+                                        {pendingOfflineVisit.poolCount > 1 && (
+                                          <strong className="font-sans text-[#6B21A8]">
+                                            {p.poolName}:
+                                          </strong>
+                                        )}
+                                        {p.cloro && <span>Cl {p.cloro}</span>}
+                                        {p.ph && <span>pH {p.ph}</span>}
+                                        {p.alcalinidade && <span>Alc {p.alcalinidade}</span>}
+                                        {p.acidoCianurico && <span>Cia {p.acidoCianurico}</span>}
+                                      </span>
+                                    ))}
+                                </div>
+                              )}
+                          </div>
+                        ) : isCompleted ? (
                           <div className="mt-3 inline-flex items-center text-sm font-semibold text-green-600 bg-green-100 px-3 py-1 rounded-full">
                             <CheckCircle size={16} className="mr-1" />
                             Visita Concluída
@@ -3225,9 +3927,17 @@ export default function RoutesPage() {
                             Disponível em {routeDate.split('-').reverse().join('/')}
                           </div>
                         ) : (
-                          <div className="mt-3 text-sm text-gray-500 flex items-center">
-                            <Camera size={16} className="mr-1" />
-                            Clique para registrar visita
+                          <div className="mt-3 flex items-center flex-wrap gap-2">
+                            <span className="text-sm text-gray-500 flex items-center">
+                              <Camera size={16} className="mr-1" />
+                              Clique para registrar visita
+                            </span>
+                            {hasSavedDraft && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#6B21A8] bg-[#F3E8FF] border border-[#E9D5FF] px-2 py-0.5 rounded-full">
+                                <FileClock size={11} />
+                                Rascunho salvo
+                              </span>
+                            )}
                           </div>
                         )}
                       </div>
@@ -3314,7 +4024,7 @@ export default function RoutesPage() {
       )}
 
       {/* Report Modal (matching reference Screenshot 6 with purple chevron stepper & lavender sections) */}
-      {reportModalOpen && selectedClientForReport && (
+      {reportModalOpen && selectedClientForReport && activePoolDraft && (
         <div className="fixed inset-0 bg-[#1E1B2E]/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-xl w-full max-h-[90vh] overflow-hidden shadow-2xl border border-[#E6E2F0] flex flex-col">
             <div className="h-1.5 bg-gradient-to-r from-[#581C87] via-[#6B21A8] to-[#7C3AED] shrink-0" />
@@ -3327,7 +4037,15 @@ export default function RoutesPage() {
                     <CheckCircle size={20} />
                   </div>
                   <div className="min-w-0">
-                    <h3 className="text-lg font-extrabold text-[#1E1B2E] leading-tight">Relatório de Atendimento</h3>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-lg font-extrabold text-[#1E1B2E] leading-tight">Relatório de Atendimento</h3>
+                      {isMultiPoolReport && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F3E8FF] text-[#6B21A8] border border-[#E9D5FF] text-[11px] font-bold">
+                          <Droplets size={12} />
+                          {poolDrafts.length} piscinas
+                        </span>
+                      )}
+                    </div>
                     <p className="text-sm text-[#6B21A8] font-semibold truncate">{selectedClientForReport.name}</p>
                   </div>
                 </div>
@@ -3355,58 +4073,361 @@ export default function RoutesPage() {
                   Finalizada
                 </div>
               </div>
+
+              {/* Tempo de limpeza automático: chegada pelo GPS e término pela foto */}
+              {(() => {
+                const activeArr = arrivalsByClient[selectedClientForReport.id];
+                const isGpsDetected =
+                  activeArr &&
+                  (activeArr.source === 'gps_geofence' || activeArr.source === 'gps_background_trail');
+                if (!activeArr || !isGpsDetected) return null;
+
+                const arrivedMs = new Date(activeArr.arrivedAt).getTime();
+                const photoMs = photoDate ? photoDate.getTime() : NaN;
+                const hasValidPhotoFinish =
+                  Number.isFinite(photoMs) &&
+                  Number.isFinite(arrivedMs) &&
+                  photoMs >= arrivedMs &&
+                  photoMs - arrivedMs <= 6 * 60 * 60 * 1000;
+                const hasLeftSite = Boolean(activeArr.leftZoneAt);
+
+                const previewDurationSec = hasValidPhotoFinish
+                  ? Math.max(0, Math.round((photoMs - arrivedMs) / 1000))
+                  : !hasLeftSite
+                  ? Math.max(0, Math.round((liveTimerTick - arrivedMs) / 1000))
+                  : null;
+
+                return (
+                  <div className="mt-3 px-3 py-2 rounded-xl bg-emerald-50/90 border border-emerald-200 flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Clock size={14} className="text-emerald-700 shrink-0" />
+                      <div className="truncate">
+                        <span className="font-bold text-emerald-900">
+                          {hasValidPhotoFinish && photoDate
+                            ? `Chegada (GPS): ${formatTimeHHMM(activeArr.arrivedAt)} → Foto: ${formatTimeHHMM(photoDate.toISOString())}`
+                            : `Chegada (GPS): ${formatTimeHHMM(activeArr.arrivedAt)}`}
+                        </span>
+                        <span className="text-emerald-700/90 text-[11px] ml-1.5">
+                          · {hasValidPhotoFinish ? 'Término pela foto' : hasLeftSite ? 'Aguardando foto de término' : getArrivalSourceLabel(activeArr.source)}
+                        </span>
+                      </div>
+                    </div>
+                    {previewDurationSec !== null && (
+                      <span className="shrink-0 font-extrabold text-emerald-800 bg-white border border-emerald-200 px-2 py-0.5 rounded-lg tabular-nums">
+                        {formatCleaningDuration(previewDurationSec, 'seconds')}
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Seletor de Piscinas (exibido automaticamente quando cliente tem 2+ piscinas) */}
+              {isMultiPoolReport && (
+                <div className="mt-3.5 pt-3 border-t border-[#EFEBF7]">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-[#6B6782] uppercase tracking-wider mb-2">
+                    <span>Selecione a piscina para preencher</span>
+                    <span className="text-[#6B21A8] tabular-nums">
+                      {poolDrafts.length - incompletePoolIndices.length}/{poolDrafts.length} preenchidas
+                    </span>
+                  </div>
+                  <div className="flex gap-2 overflow-x-auto pb-1">
+                    {poolDrafts.map((draft, idx) => {
+                      const isActive = idx === activePoolIdx;
+                      const isFilled = hasChecklistSelection(draft.checklist);
+                      return (
+                        <button
+                          key={draft.poolIndex}
+                          type="button"
+                          onClick={() => setActivePoolIdx(idx)}
+                          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold border transition-all shrink-0 cursor-pointer ${
+                            isActive
+                              ? 'bg-[#6B21A8] text-white border-[#6B21A8] shadow-xs'
+                              : isFilled
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                              : 'bg-[#FAF9FC] text-[#1E1B2E] border-[#DDD6EB] hover:bg-[#F5F0FF]'
+                          }`}
+                        >
+                          <span
+                            className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-extrabold ${
+                              isActive
+                                ? 'bg-white/20 text-white'
+                                : isFilled
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-amber-100 text-amber-700'
+                            }`}
+                          >
+                            {isFilled ? '✓' : idx + 1}
+                          </span>
+                          <span className="max-w-[130px] truncate">{draft.poolName || `Piscina ${idx + 1}`}</span>
+                          {draft.photos.length > 0 && (
+                            <span
+                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums ${
+                                isActive
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-[#EFEBF7] text-[#5B21B6]'
+                              }`}
+                            >
+                              <Camera size={10} />
+                              {draft.photos.length}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             <form onSubmit={handleSubmitReport} className="p-6 space-y-5 overflow-y-auto flex-1">
+              {!offlineSyncState.isOnline && (
+                <div className="rounded-xl bg-amber-50 border border-amber-300/90 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-950">
+                  <WifiOff size={15} className="text-amber-700 shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="font-bold">Registrando em Modo Offline:</strong> os parâmetros da água, checklist e fotos serão guardados com segurança no aparelho e sincronizados automaticamente assim que o sinal voltar.
+                  </div>
+                </div>
+              )}
+
+              {restoredDraftTimestamp && (
+                <div className="rounded-xl bg-[#F5F0FF] border border-[#DDD6EB] px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs text-[#2E0B5C]">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <FileClock size={15} className="text-[#6B21A8] shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Rascunho restaurado automaticamente</strong> (salvo às{' '}
+                      {new Date(restoredDraftTimestamp).toLocaleTimeString('pt-BR', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                      ).
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDiscardRestoredDraft}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-[#D8D0E8] text-[#5B21B6] hover:bg-[#EFEBF7] font-bold text-[11px] shrink-0 cursor-pointer"
+                  >
+                    Descartar
+                  </button>
+                </div>
+              )}
               
+              {/* Identificação da Piscina ativa (apenas quando há mais de 1 piscina) */}
+              {isMultiPoolReport && (
+                <div className="p-3.5 rounded-xl bg-[#FAF8FF] border border-[#E6DCF8] flex flex-col sm:flex-row sm:items-end gap-2.5">
+                  <div className="flex-1 min-w-0">
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-[#5B21B6] mb-1">
+                      Identificação da Piscina {activePoolIdx + 1}
+                    </label>
+                    <input
+                      type="text"
+                      value={activePoolDraft.poolName}
+                      onChange={(e) =>
+                        updateActivePool(draft => ({ ...draft, poolName: e.target.value }))
+                      }
+                      placeholder={`Ex: Piscina ${activePoolIdx + 1} (Adulto / Infantil / Spa)`}
+                      className="w-full px-3 py-1.5 text-sm font-semibold text-[#1E1B2E] bg-white border border-[#D8D0E8] rounded-lg focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none"
+                    />
+                  </div>
+                  {activePoolIdx > 0 && hasChecklistSelection(poolDrafts[0].checklist) && (
+                    <button
+                      type="button"
+                      onClick={copyFromFirstPoolToActive}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-[#D8D0E8] hover:bg-[#F5F0FF] text-[#5B21B6] text-xs font-bold transition-colors shrink-0 cursor-pointer"
+                      title="Copia apenas checklist e produtos da Piscina 1 (fotos e parâmetros continuam individuais)"
+                    >
+                      <Copy size={13} />
+                      <span>Copiar tarefas/produtos da 1ª</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div>
-                <div className="bg-[#EFEBF7] text-[#2E0B5C] font-bold text-xs uppercase tracking-wider px-3.5 py-2 rounded-lg mb-2.5">
-                  Checklist de Tarefas (Obrigatório) *
+                <div className="bg-[#EFEBF7] text-[#2E0B5C] font-bold text-xs uppercase tracking-wider px-3.5 py-2 rounded-lg mb-2.5 flex items-center justify-between gap-2">
+                  <span>
+                    {isMultiPoolReport
+                      ? `Checklist — ${activePoolDraft.poolName || `Piscina ${activePoolIdx + 1}`} (Obrigatório) *`
+                      : 'Checklist de Tarefas (Obrigatório) *'}
+                  </span>
                 </div>
                 <div className="grid grid-cols-2 gap-2.5 bg-[#FAF9FC] p-3.5 rounded-xl border border-[#E6E2F0]">
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.peneirar} onChange={e => setChecklist({...checklist, peneirar: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.checklist.peneirar}
+                      onChange={e => updateActivePool(d => ({ ...d, checklist: { ...d.checklist, peneirar: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Peneirar</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.escovar} onChange={e => setChecklist({...checklist, escovar: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.checklist.escovar}
+                      onChange={e => updateActivePool(d => ({ ...d, checklist: { ...d.checklist, escovar: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Escovar Paredes</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.aspirar} onChange={e => setChecklist({...checklist, aspirar: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.checklist.aspirar}
+                      onChange={e => updateActivePool(d => ({ ...d, checklist: { ...d.checklist, aspirar: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Aspirar</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.lavarFiltro} onChange={e => setChecklist({...checklist, lavarFiltro: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.checklist.lavarFiltro}
+                      onChange={e => updateActivePool(d => ({ ...d, checklist: { ...d.checklist, lavarFiltro: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Lavar o Filtro</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.lavarCapa} onChange={e => setChecklist({...checklist, lavarCapa: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.checklist.lavarCapa}
+                      onChange={e => updateActivePool(d => ({ ...d, checklist: { ...d.checklist, lavarCapa: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Lavar Capa</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.limparBordas} onChange={e => setChecklist({...checklist, limparBordas: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.checklist.limparBordas}
+                      onChange={e => updateActivePool(d => ({ ...d, checklist: { ...d.checklist, limparBordas: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Limpar Bordas</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.decantar} onChange={e => setChecklist({...checklist, decantar: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.checklist.decantar}
+                      onChange={e => updateActivePool(d => ({ ...d, checklist: { ...d.checklist, decantar: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Decantar</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.motorLigado} onChange={e => setChecklist({...checklist, motorLigado: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.checklist.motorLigado}
+                      onChange={e => updateActivePool(d => ({ ...d, checklist: { ...d.checklist, motorLigado: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Motor Ligado</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={checklist.ausente} onChange={e => setChecklist({...checklist, ausente: e.target.checked})} className="w-4 h-4 accent-red-600 rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.checklist.ausente}
+                      onChange={e => updateActivePool(d => ({ ...d, checklist: { ...d.checklist, ausente: e.target.checked } }))}
+                      className="w-4 h-4 accent-red-600 rounded border-[#D8D0E8]"
+                    />
                     <span className="text-red-700 text-sm font-semibold">Ausente</span>
                   </label>
                 </div>
+                {isMultiPoolReport && activePoolDraft.checklist.ausente && !poolDrafts.every(d => d.checklist.ausente) && (
+                  <button
+                    type="button"
+                    onClick={applyAbsentToAllPools}
+                    className="mt-2 text-xs font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+                  >
+                    Aplicar "Ausente" em todas as {poolDrafts.length} piscinas
+                  </button>
+                )}
               </div>
               
               <div>
-                <div className="bg-[#EFEBF7] text-[#2E0B5C] font-bold text-xs uppercase tracking-wider px-3.5 py-2 rounded-lg mb-2.5">
-                  Parâmetros Físico-Químicos da Água
+                <div className="bg-[#EFEBF7] text-[#2E0B5C] font-bold text-xs uppercase tracking-wider px-3.5 py-2 rounded-lg mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {isMultiPoolReport
+                      ? `Parâmetros da Água — ${activePoolDraft.poolName || `Piscina ${activePoolIdx + 1}`}`
+                      : 'Parâmetros Físico-Químicos da Água'}
+                  </span>
+                  <div className="flex items-center gap-1.5 ml-auto">
+                    {activePoolHasPrevParams && previousVisitParamsRef?.dateFormatted && (
+                      <span className="text-[10px] font-bold normal-case tracking-normal text-[#6B21A8] bg-white/80 px-2 py-0.5 rounded-md border border-[#DDD6EB]">
+                        Última visita: {previousVisitParamsRef.dateFormatted}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleOpenWaterTestScanner}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#6B21A8] hover:bg-[#581C87] text-white text-[11px] font-bold normal-case tracking-normal shadow-xs transition-colors cursor-pointer shrink-0"
+                      title="Opcional: abre a câmera para fotografar o estojo de teste e preencher os valores automaticamente"
+                    >
+                      <Camera size={13} />
+                      <span>Ler Estojo</span>
+                    </button>
+                  </div>
                 </div>
+                {waterTestScanByPool[activePoolIdx] && (
+                  <div className="mb-2.5 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2.5 flex items-start gap-2.5 text-xs text-emerald-950">
+                    {waterTestScanByPool[activePoolIdx].previewDataUrl && (
+                      <img
+                        src={waterTestScanByPool[activePoolIdx].previewDataUrl}
+                        alt="Foto do estojo de teste"
+                        className="w-12 h-12 rounded-lg object-cover border border-emerald-300 shrink-0 bg-white"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
+                        <strong className="font-bold text-emerald-900">Leitura automática aplicada</strong>
+                        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                          waterTestScanByPool[activePoolIdx].confidence === 'alta'
+                            ? 'bg-emerald-200/80 text-emerald-900'
+                            : waterTestScanByPool[activePoolIdx].confidence === 'media'
+                            ? 'bg-amber-200/80 text-amber-900'
+                            : 'bg-red-100 text-red-800'
+                        }`}>
+                          Confiança {waterTestScanByPool[activePoolIdx].confidence === 'media' ? 'média' : waterTestScanByPool[activePoolIdx].confidence}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-emerald-900/90 leading-snug">
+                        {waterTestScanByPool[activePoolIdx].notes} Você pode editar qualquer valor manualmente abaixo.
+                      </p>
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleOpenWaterTestScanner}
+                          className="text-[11px] font-bold text-emerald-800 hover:text-emerald-950 underline cursor-pointer"
+                        >
+                          Fotografar novamente
+                        </button>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setWaterTestScanByPool((prev) => {
+                          const next = { ...prev };
+                          delete next[activePoolIdx];
+                          return next;
+                        })
+                      }
+                      className="p-1 text-emerald-700 hover:text-emerald-950 rounded-md hover:bg-emerald-100 transition-colors cursor-pointer shrink-0"
+                      title="Ocultar aviso da leitura"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
+                {activePoolHasPrevParams && (
+                  <div className="mb-2.5 rounded-xl bg-[#F5F0FF] border border-[#E6DCF8] px-3.5 py-2 text-xs text-[#4C1D95] flex items-start gap-2">
+                    <Clock size={14} className="text-[#6B21A8] shrink-0 mt-0.5" />
+                    <span>
+                      Os campos abaixo vêm preenchidos com a <strong>última visita ({previousVisitParamsRef?.dateFormatted || 'Anterior'})</strong> para comparação. Alterar os valores aqui salva apenas na visita de hoje sem modificar o histórico anterior.
+                    </span>
+                  </div>
+                )}
                 {selectedClientForReport && poolPreferences[selectedClientForReport.id]?.chlorineFree && (
                   <div className="mb-2.5 rounded-xl bg-amber-50 border border-amber-300/80 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-900">
                     <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
@@ -3418,7 +4439,20 @@ export default function RoutesPage() {
                 )}
                 <div className="grid grid-cols-2 gap-3 bg-[#FAF9FC] p-3.5 rounded-xl border border-[#E6E2F0]">
                   <div>
-                    <label className="block text-xs font-semibold text-[#6B6782] mb-1">Cloro (ppm)</label>
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <label className="block text-xs font-semibold text-[#6B6782]">Cloro (ppm)</label>
+                      {activePoolPrevParams?.cloro && (
+                        <span
+                          className={`text-[10px] font-bold tabular-nums px-1.5 py-0.5 rounded ${
+                            activePoolDraft.parameters.cloro !== activePoolPrevParams.cloro
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-[#EFEBF7] text-[#5B21B6]'
+                          }`}
+                        >
+                          Ant: {activePoolPrevParams.cloro}
+                        </span>
+                      )}
+                    </div>
                     <input 
                       type="text" 
                       inputMode="decimal"
@@ -3429,49 +4463,88 @@ export default function RoutesPage() {
                           ? '0 (Sem cloro)'
                           : 'Ex: 2.0'
                       }
-                      value={parameters.cloro} 
+                      value={activePoolDraft.parameters.cloro} 
                       onChange={e => handleNumericParamChange('cloro', e.target.value)}
                       onKeyDown={handleNumericKeyDown}
                       className="w-full px-3 py-2 text-sm border border-[#D8D0E8] rounded-lg focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none bg-white font-mono text-[#1E1B2E]" 
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#6B6782] mb-1">pH</label>
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <label className="block text-xs font-semibold text-[#6B6782]">pH</label>
+                      {activePoolPrevParams?.ph && (
+                        <span
+                          className={`text-[10px] font-bold tabular-nums px-1.5 py-0.5 rounded ${
+                            activePoolDraft.parameters.ph !== activePoolPrevParams.ph
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-[#EFEBF7] text-[#5B21B6]'
+                          }`}
+                        >
+                          Ant: {activePoolPrevParams.ph}
+                        </span>
+                      )}
+                    </div>
                     <input 
                       type="text" 
                       inputMode="decimal"
                       pattern="[0-9]*[.,]?[0-9]*"
                       autoComplete="off"
                       placeholder="Ex: 7.2" 
-                      value={parameters.ph} 
+                      value={activePoolDraft.parameters.ph} 
                       onChange={e => handleNumericParamChange('ph', e.target.value)}
                       onKeyDown={handleNumericKeyDown}
                       className="w-full px-3 py-2 text-sm border border-[#D8D0E8] rounded-lg focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none bg-white font-mono text-[#1E1B2E]" 
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#6B6782] mb-1">Alcalinidade</label>
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <label className="block text-xs font-semibold text-[#6B6782]">Alcalinidade</label>
+                      {activePoolPrevParams?.alcalinidade && (
+                        <span
+                          className={`text-[10px] font-bold tabular-nums px-1.5 py-0.5 rounded ${
+                            activePoolDraft.parameters.alcalinidade !== activePoolPrevParams.alcalinidade
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-[#EFEBF7] text-[#5B21B6]'
+                          }`}
+                        >
+                          Ant: {activePoolPrevParams.alcalinidade}
+                        </span>
+                      )}
+                    </div>
                     <input 
                       type="text" 
                       inputMode="decimal"
                       pattern="[0-9]*[.,]?[0-9]*"
                       autoComplete="off"
                       placeholder="Ex: 100" 
-                      value={parameters.alcalinidade} 
+                      value={activePoolDraft.parameters.alcalinidade} 
                       onChange={e => handleNumericParamChange('alcalinidade', e.target.value)}
                       onKeyDown={handleNumericKeyDown}
                       className="w-full px-3 py-2 text-sm border border-[#D8D0E8] rounded-lg focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none bg-white font-mono text-[#1E1B2E]" 
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#6B6782] mb-1">Ácido Cianúrico</label>
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <label className="block text-xs font-semibold text-[#6B6782]">Ácido Cianúrico</label>
+                      {activePoolPrevParams?.acidoCianurico && (
+                        <span
+                          className={`text-[10px] font-bold tabular-nums px-1.5 py-0.5 rounded ${
+                            activePoolDraft.parameters.acidoCianurico !== activePoolPrevParams.acidoCianurico
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-[#EFEBF7] text-[#5B21B6]'
+                          }`}
+                        >
+                          Ant: {activePoolPrevParams.acidoCianurico}
+                        </span>
+                      )}
+                    </div>
                     <input 
                       type="text" 
                       inputMode="decimal"
                       pattern="[0-9]*[.,]?[0-9]*"
                       autoComplete="off"
                       placeholder="Ex: 40" 
-                      value={parameters.acidoCianurico} 
+                      value={activePoolDraft.parameters.acidoCianurico} 
                       onChange={e => handleNumericParamChange('acidoCianurico', e.target.value)}
                       onKeyDown={handleNumericKeyDown}
                       className="w-full px-3 py-2 text-sm border border-[#D8D0E8] rounded-lg focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none bg-white font-mono text-[#1E1B2E]" 
@@ -3482,51 +4555,117 @@ export default function RoutesPage() {
 
               <div>
                 <div className="bg-[#EFEBF7] text-[#2E0B5C] font-bold text-xs uppercase tracking-wider px-3.5 py-2 rounded-lg mb-2.5">
-                  Produtos Utilizados
+                  {isMultiPoolReport
+                    ? `Produtos Utilizados — ${activePoolDraft.poolName || `Piscina ${activePoolIdx + 1}`}`
+                    : 'Produtos Utilizados'}
                 </div>
                 <div className="grid grid-cols-2 gap-2.5 bg-[#FAF9FC] p-3.5 rounded-xl border border-[#E6E2F0]">
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.cloroGranulado} onChange={e => setProducts({...products, cloroGranulado: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.products.cloroGranulado}
+                      onChange={e => updateActivePool(d => ({ ...d, products: { ...d.products, cloroGranulado: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Cloro Granulado</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.cloroPastilha} onChange={e => setProducts({...products, cloroPastilha: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.products.cloroPastilha}
+                      onChange={e => updateActivePool(d => ({ ...d, products: { ...d.products, cloroPastilha: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Cloro Pastilha</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.algicida} onChange={e => setProducts({...products, algicida: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.products.algicida}
+                      onChange={e => updateActivePool(d => ({ ...d, products: { ...d.products, algicida: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Algicida</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.clarificante} onChange={e => setProducts({...products, clarificante: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.products.clarificante}
+                      onChange={e => updateActivePool(d => ({ ...d, products: { ...d.products, clarificante: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Clarificante</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.barrilha} onChange={e => setProducts({...products, barrilha: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.products.gelClarificante}
+                      onChange={e => updateActivePool(d => ({ ...d, products: { ...d.products, gelClarificante: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
+                    <span className="text-[#1E1B2E] text-sm">Gel Clarificante</span>
+                  </label>
+                  <label className="flex items-center space-x-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.products.barrilha}
+                      onChange={e => updateActivePool(d => ({ ...d, products: { ...d.products, barrilha: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Barrilha</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.sulfatoAluminio} onChange={e => setProducts({...products, sulfatoAluminio: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.products.sulfatoAluminio}
+                      onChange={e => updateActivePool(d => ({ ...d, products: { ...d.products, sulfatoAluminio: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Sulfato de Alumínio</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.sulfatoCobre} onChange={e => setProducts({...products, sulfatoCobre: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.products.sulfatoCobre}
+                      onChange={e => updateActivePool(d => ({ ...d, products: { ...d.products, sulfatoCobre: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Sulfato de Cobre</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.elevadorAlcalinidade} onChange={e => setProducts({...products, elevadorAlcalinidade: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.products.elevadorAlcalinidade}
+                      onChange={e => updateActivePool(d => ({ ...d, products: { ...d.products, elevadorAlcalinidade: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Elevador de Alc.</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.redutorPh} onChange={e => setProducts({...products, redutorPh: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.products.redutorPh}
+                      onChange={e => updateActivePool(d => ({ ...d, products: { ...d.products, redutorPh: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Redutor de pH</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.peroxidoHidrogenio} onChange={e => setProducts({...products, peroxidoHidrogenio: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.products.peroxidoHidrogenio}
+                      onChange={e => updateActivePool(d => ({ ...d, products: { ...d.products, peroxidoHidrogenio: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Peróxido de Hid.</span>
                   </label>
                   <label className="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" checked={products.hipoclorito} onChange={e => setProducts({...products, hipoclorito: e.target.checked})} className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]" />
+                    <input
+                      type="checkbox"
+                      checked={activePoolDraft.products.hipoclorito}
+                      onChange={e => updateActivePool(d => ({ ...d, products: { ...d.products, hipoclorito: e.target.checked } }))}
+                      className="w-4 h-4 accent-[#6B21A8] rounded border-[#D8D0E8]"
+                    />
                     <span className="text-[#1E1B2E] text-sm">Hipoclorito</span>
                   </label>
                 </div>
@@ -3534,24 +4673,42 @@ export default function RoutesPage() {
               
               <div>
                 <div className="bg-[#EFEBF7] text-[#2E0B5C] font-bold text-xs uppercase tracking-wider px-3.5 py-2 rounded-lg mb-2.5">
-                  Observações da Visita
+                  {isMultiPoolReport
+                    ? `Observações — ${activePoolDraft.poolName || `Piscina ${activePoolIdx + 1}`}`
+                    : 'Observações da Visita'}
                 </div>
                 <textarea
                   rows={3}
-                  value={reportNotes}
-                  onChange={(e) => setReportNotes(e.target.value)}
-                  placeholder="Descreva o que foi feito, problemas encontrados, etc."
+                  value={activePoolDraft.notes}
+                  onChange={(e) => updateActivePool(d => ({ ...d, notes: e.target.value }))}
+                  placeholder={
+                    isMultiPoolReport
+                      ? `Observações específicas da ${activePoolDraft.poolName || `Piscina ${activePoolIdx + 1}`}...`
+                      : 'Descreva o que foi feito, problemas encontrados, etc.'
+                  }
                   className="w-full px-3.5 py-2.5 border border-[#D8D0E8] rounded-xl text-sm text-[#1E1B2E] focus:ring-2 focus:ring-[#6B21A8]/20 focus:border-[#6B21A8] outline-none transition-colors resize-none"
                 ></textarea>
               </div>
 
               <div>
-                <div className="bg-[#EFEBF7] text-[#2E0B5C] font-bold text-xs uppercase tracking-wider px-3.5 py-2 rounded-lg mb-2.5 flex items-center justify-between">
-                  <span>Fotos do Atendimento</span>
-                  <span className="text-[11px] font-semibold text-[#6B21A8]">
-                    Tiradas: {reportPhotos.length} {selectedClientForReport?.poolCount ? `/ Esperadas: ${selectedClientForReport.poolCount}` : ''}
+                <div className="bg-[#EFEBF7] text-[#2E0B5C] font-bold text-xs uppercase tracking-wider px-3.5 py-2 rounded-lg mb-2.5 flex items-center justify-between gap-2">
+                  <span>
+                    {isMultiPoolReport
+                      ? `Fotos — ${activePoolDraft.poolName || `Piscina ${activePoolIdx + 1}`}`
+                      : 'Fotos do Atendimento'}
+                  </span>
+                  <span className="text-[11px] font-semibold text-[#6B21A8] tabular-nums">
+                    {isMultiPoolReport
+                      ? `Nesta piscina: ${activePoolDraft.photos.length} · Total: ${totalReportPhotosCount}/${poolDrafts.length}`
+                      : `Tiradas: ${activePoolDraft.photos.length} / Esperadas: ${poolDrafts.length}`}
                   </span>
                 </div>
+                {isMultiPoolReport && (
+                  <p className="text-xs text-[#6B6782] mb-2.5">
+                    As fotos adicionadas aqui ficarão vinculadas diretamente à{' '}
+                    <strong className="text-[#5B21B6]">{activePoolDraft.poolName || `Piscina ${activePoolIdx + 1}`}</strong>.
+                  </p>
+                )}
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="cursor-pointer bg-white border border-[#D8D0E8] hover:bg-[#F5F0FF] text-[#5B21B6] px-4 py-2 rounded-lg flex items-center transition-colors text-sm font-semibold">
                     <Camera size={16} className="mr-2" />
@@ -3575,17 +4732,29 @@ export default function RoutesPage() {
                     />
                   </label>
                 </div>
-                {reportPhotos.length > 0 && (
+                {activePoolDraft.photos.length > 0 && (
                   <div className="mt-3.5 flex gap-2.5 overflow-x-auto pb-2">
-                    {reportPhotos.map((photo, index) => (
+                    {activePoolDraft.photos.map((photo, index) => (
                       <div key={index} className="relative inline-block shrink-0">
-                        <img src={photo} alt={`Preview ${index}`} className="h-28 w-auto rounded-xl border border-[#E6E2F0] object-cover" />
+                        <img
+                          src={photo}
+                          alt={`${activePoolDraft.poolName} - Foto ${index + 1}`}
+                          className="h-28 w-auto rounded-xl border border-[#E6E2F0] object-cover"
+                        />
+                        {isMultiPoolReport && (
+                          <span className="absolute bottom-1.5 left-1.5 bg-[#1E1B2E]/80 text-white text-[10px] font-bold px-1.5 py-0.5 rounded">
+                            {activePoolDraft.poolName || `Piscina ${activePoolIdx + 1}`} · #{index + 1}
+                          </span>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
-                            const newPhotos = reportPhotos.filter((_, i) => i !== index);
-                            setReportPhotos(newPhotos);
-                            if (newPhotos.length === 0) setPhotoDate(null);
+                            const remainingTotal = totalReportPhotosCount - 1;
+                            updateActivePool(d => ({
+                              ...d,
+                              photos: d.photos.filter((_, i) => i !== index),
+                            }));
+                            if (remainingTotal <= 0) setPhotoDate(null);
                           }}
                           className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full w-6 h-6 flex items-center justify-center text-xs font-bold hover:bg-red-600 shadow cursor-pointer"
                         >
@@ -3595,7 +4764,7 @@ export default function RoutesPage() {
                     ))}
                   </div>
                 )}
-                {photoDate && reportPhotos.length > 0 && (
+                {photoDate && totalReportPhotosCount > 0 && (
                   <p className="mt-2 text-xs text-[#6B6782]">
                     <span className="font-semibold text-[#1E1B2E]">Horário da visita:</span> {photoDate.toLocaleString('pt-BR')} (extraído da foto)
                   </p>
@@ -3628,7 +4797,34 @@ export default function RoutesPage() {
                 </div>
               )}
 
-              <div className="pt-4 flex justify-end space-x-3 border-t border-[#EFEBF7]">
+              {/* Aviso de piscinas ainda pendentes de preenchimento */}
+              {isMultiPoolReport && incompletePoolIndices.length > 0 && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+                  <div className="flex items-center gap-2 font-semibold">
+                    <AlertCircle size={15} className="text-amber-600 shrink-0" />
+                    <span>
+                      Falta preencher o checklist de:{' '}
+                      {incompletePoolIndices
+                        .map(idx => poolDrafts[idx]?.poolName || `Piscina ${idx + 1}`)
+                        .join(', ')}
+                    </span>
+                  </div>
+                  <div className="flex gap-1.5 flex-wrap">
+                    {incompletePoolIndices.map(idx => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setActivePoolIdx(idx)}
+                        className="px-2 py-1 rounded-md bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold transition-colors cursor-pointer"
+                      >
+                        Ir para {poolDrafts[idx]?.poolName || `Piscina ${idx + 1}`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-4 flex flex-wrap justify-end gap-2.5 border-t border-[#EFEBF7]">
                 <button
                   type="button"
                   onClick={() => setReportModalOpen(false)}
@@ -3636,9 +4832,19 @@ export default function RoutesPage() {
                 >
                   Cancelar
                 </button>
+                {isMultiPoolReport && activePoolIdx < poolDrafts.length - 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setActivePoolIdx(prev => Math.min(poolDrafts.length - 1, prev + 1))}
+                    className="px-4 py-2.5 bg-[#F3E8FF] hover:bg-[#E9D5FF] text-[#5B21B6] border border-[#D8B4FE] rounded-lg font-semibold text-sm transition-colors flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>Próxima Piscina</span>
+                    <ChevronRight size={16} />
+                  </button>
+                )}
                 <button
                   type="submit"
-                  disabled={submittingReport || !(checklist.peneirar || checklist.escovar || checklist.aspirar || checklist.lavarFiltro || checklist.lavarCapa || checklist.limparBordas || checklist.decantar || checklist.motorLigado || checklist.ausente)}
+                  disabled={submittingReport || !allPoolsCompleted}
                   className="px-6 py-2.5 bg-[#6B21A8] hover:bg-[#581C87] text-white rounded-lg font-semibold text-sm shadow-xs transition-colors disabled:opacity-50 flex items-center cursor-pointer"
                 >
                   {submittingReport ? 'Salvando...' : 'Finalizar Atendimento'}
@@ -4106,6 +5312,18 @@ export default function RoutesPage() {
         visit={activeChatVisit} 
         client={activeChatClient} 
         waSettings={(userProfile?.whatsappSettings as any)}
+      />
+
+      <WaterTestCameraModal
+        isOpen={waterTestCameraOpen}
+        poolLabel={
+          isMultiPoolReport
+            ? `${selectedClientForReport?.name || 'Cliente'} · ${activePoolDraft.poolName || `Piscina ${activePoolIdx + 1}`}`
+            : selectedClientForReport?.name
+        }
+        chlorineFree={Boolean(selectedClientForReport && poolPreferences[selectedClientForReport.id]?.chlorineFree)}
+        onClose={() => setWaterTestCameraOpen(false)}
+        onDetected={handleWaterTestDetected}
       />
     </div>
   );

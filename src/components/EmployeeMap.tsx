@@ -11,6 +11,7 @@ import {
 } from '@vis.gl/react-google-maps';
 import { useAuth } from '../contexts/AuthContext';
 import { getApiUrl } from '../lib/apiConfig';
+import { getAuthHeaders } from '../lib/authFetch';
 import {
   fleetRealtimeService,
   TechnicianTelemetry,
@@ -720,7 +721,8 @@ export default function EmployeeMap({
       if (manual) setIsRefreshing(true);
       try {
         const url = getApiUrl(`/api/fleet/telemetry?adminId=${encodeURIComponent(companyAdminId)}`);
-        const res = await fetch(url);
+        const headers = await getAuthHeaders();
+        const res = await fetch(url, { headers });
         if (!res.ok) return;
         const data = await res.json();
         if (data?.success && data.telemetry) {

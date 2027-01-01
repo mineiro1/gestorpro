@@ -76,8 +76,6 @@ export default function Login() {
       const candidatePasswords: string[] = [trimmedPass];
       if (password !== trimmedPass) candidatePasswords.push(password);
       passVariations.all.forEach(p => candidatePasswords.push(p));
-      // Para clientes a senha padrão pode ser o próprio telefone
-      loginVariations.all.forEach(p => candidatePasswords.push(p));
 
       const uniquePasswords = [...new Set(candidatePasswords.filter(Boolean))];
 
@@ -167,7 +165,7 @@ export default function Login() {
       }
 
       // 4. Redirecionamento após perfil devidamente carregado
-      const userRole = freshProfile?.role || 'admin';
+      const userRole = freshProfile?.role || 'client';
       if (userRole === 'client') {
         navigate('/client-panel', { replace: true });
       } else if (userRole === 'employee') {

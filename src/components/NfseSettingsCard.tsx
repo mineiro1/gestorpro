@@ -30,22 +30,23 @@ import {
   uploadNfseCertificate,
 } from '../lib/nfseApi';
 import { confirmDialog, toast } from '../lib/feedbackBus';
+import { useAuth } from '../contexts/AuthContext';
 
 const INITIAL_CONFIG: NfseFiscalConfig = {
   environment: 'homologacao',
-  cnpj: '37666108000128',
-  razaoSocial: 'RS Piscinas',
+  cnpj: '',
+  razaoSocial: '',
   inscricaoMunicipal: '',
-  codigoMunicipioIbge: '5002704',
-  municipioNome: 'Campo Grande - MS',
-  cnae: '8129-0/00',
-  codigoTributacaoNacional: '071002',
-  nbs: '1.1803.29.00',
+  codigoMunicipioIbge: '',
+  municipioNome: '',
+  cnae: '',
+  codigoTributacaoNacional: '',
+  nbs: '',
   regimeTributario: 'simples_nacional',
-  anexoSimples: 'IV',
+  anexoSimples: '',
   retencaoIss: false,
-  aliquotaSimplesAprox: 4.5,
-  descricaoPadrao: 'Limpeza e manutenção de piscinas',
+  aliquotaSimplesAprox: 0,
+  descricaoPadrao: '',
   serieDpsHomologacao: '00001',
   proximoNumeroDpsHomologacao: 1,
   serieDpsProducao: '00001',
@@ -63,6 +64,9 @@ const INITIAL_CONFIG: NfseFiscalConfig = {
 };
 
 export default function NfseSettingsCard() {
+  const { userProfile } = useAuth();
+  const activeAdminId = userProfile?.role === 'admin' ? userProfile.uid : (userProfile?.adminId || '');
+
   const [config, setConfig] = useState<NfseFiscalConfig>(INITIAL_CONFIG);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
@@ -83,6 +87,19 @@ export default function NfseSettingsCard() {
 
   useEffect(() => {
     let cancelled = false;
+    // Zera qualquer estado sensível anterior ao trocar de administrador
+    setConfig(INITIAL_CONFIG);
+    setLastTestInvoice(null);
+    setPfxBase64('');
+    setPfxPassword('');
+    setSelectedFileName('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+
+    if (!activeAdminId) {
+      setLoadingConfig(false);
+      return;
+    }
+
     setLoadingConfig(true);
     Promise.all([
       getNfseConfig(),
@@ -114,7 +131,7 @@ export default function NfseSettingsCard() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [activeAdminId]);
 
   const handleEnvironmentSwitch = async (nextEnv: NfseEnvironment) => {
     if (nextEnv === config.environment) return;
@@ -122,7 +139,7 @@ export default function NfseSettingsCard() {
       const ok = await confirmDialog({
         title: 'Ativar Ambiente de Produção?',
         message:
-          'No ambiente de Produção (sefin.nfse.gov.br), todas as notas fiscais emitidas têm validade jurídica e fiscal junto à Receita Federal e Prefeitura de Campo Grande – MS. Deseja realmente alternar para Produção?',
+          'No ambiente de Produção (sefin.nfse.gov.br), todas as notas fiscais emitidas têm validade jurídica e fiscal junto à Receita Federal e à Prefeitura do seu município. Deseja realmente alternar para Produção?',
         confirmLabel: 'Sim, ativar Produção',
         cancelLabel: 'Manter em Homologação',
         tone: 'danger',
@@ -282,7 +299,7 @@ export default function NfseSettingsCard() {
               Emissão de NFS-e Nacional (API Direta do Governo)
             </h2>
             <p className="text-sm text-purple-100/90 mt-0.5">
-              Integração direta gratuita com a SEFIN Nacional (Campo Grande – MS · Simples Nacional Anexo IV) usando Certificado e-CNPJ A1.
+              Integração direta gratuita com a SEFIN Nacional (Padrão Nacional NFS-e) usando o Certificado e-CNPJ A1 da sua empresa.
             </p>
           </div>
         </div>

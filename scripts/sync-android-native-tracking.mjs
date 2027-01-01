@@ -86,12 +86,14 @@ if (fs.existsSync(manifestPath)) {
     'android.permission.ACCESS_FINE_LOCATION',
     'android.permission.ACCESS_COARSE_LOCATION',
     'android.permission.ACCESS_BACKGROUND_LOCATION',
+    'android.permission.ACCESS_NETWORK_STATE',
     'android.permission.FOREGROUND_SERVICE',
     'android.permission.FOREGROUND_SERVICE_LOCATION',
     'android.permission.RECEIVE_BOOT_COMPLETED',
     'android.permission.WAKE_LOCK',
     'android.permission.POST_NOTIFICATIONS',
     'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+    'android.permission.SCHEDULE_EXACT_ALARM',
   ];
 
   const missingPerms = requiredPermissions.filter((perm) => !manifest.includes(perm));
@@ -127,9 +129,16 @@ if (fs.existsSync(manifestPath)) {
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="${targetPackage}.ACTION_RESTART_TRACKING" />
+                <action android:name="${targetPackage}.ACTION_WATCHDOG_PING" />
             </intent-filter>
         </receiver>`;
     manifest = manifest.replace(/<\/application>/, `${receiverXml}\n    </application>`);
+    changed = true;
+  } else if (!manifest.includes('ACTION_WATCHDOG_PING')) {
+    manifest = manifest.replace(
+      `${targetPackage}.ACTION_RESTART_TRACKING" />`,
+      `${targetPackage}.ACTION_RESTART_TRACKING" />\n                <action android:name="${targetPackage}.ACTION_WATCHDOG_PING" />`
+    );
     changed = true;
   }
 

@@ -19,6 +19,9 @@ import {
   FileText,
   ExternalLink,
   Loader2,
+  CheckCircle2,
+  XCircle,
+  Clock,
 } from 'lucide-react';
 import { useOutletContext, useNavigate } from 'react-router-dom';
 import { useRealtimeUpdates } from '../hooks/useRealtimeUpdates';
@@ -35,61 +38,20 @@ import {
 } from '../lib/nfseApi';
 import { listPartnerStores, listPartnerTechnicians } from '../lib/partnersApi';
 import { toast } from '../lib/feedbackBus';
+import {
+  parseMultiPoolVisit,
+  parseVisitSection,
+  type ParsedPoolVisitReport,
+  type ParsedVisitSection,
+} from '../lib/multiPoolReport';
+import {
+  listClientPortalQuotes,
+  respondClientPortalQuote,
+  type PublicQuotePayload,
+} from '../lib/quotesApi';
 
-interface ParsedVisitNotes {
-  mainNotes: string;
-  tarefas: string[];
-  parametros: { label: string; value: string }[];
-  produtos: string[];
-}
-
-function parseVisitNotes(notes?: string | null): ParsedVisitNotes {
-  if (!notes) {
-    return { mainNotes: '', tarefas: [], parametros: [], produtos: [] };
-  }
-
-  let mainNotes = notes;
-
-  const extractSection = (text: string, header: string) => {
-    const headerStr = `\n\n${header}:\n- `;
-    const startIdx = text.indexOf(headerStr);
-    if (startIdx === -1) return { extracted: [] as string[], remaining: text };
-
-    const endIdx = text.indexOf('\n\n', startIdx + headerStr.length);
-    const content =
-      endIdx === -1
-        ? text.substring(startIdx + headerStr.length)
-        : text.substring(startIdx + headerStr.length, endIdx);
-    const remaining =
-      text.substring(0, startIdx) + (endIdx === -1 ? '' : text.substring(endIdx));
-
-    return { extracted: content.split('\n- ').filter(Boolean), remaining };
-  };
-
-  const prodResult = extractSection(mainNotes, 'Produtos Utilizados');
-  mainNotes = prodResult.remaining;
-
-  const paramResult = extractSection(mainNotes, 'Parâmetros da Água');
-  mainNotes = paramResult.remaining;
-
-  const tarResult = extractSection(mainNotes, 'Tarefas realizadas');
-  mainNotes = tarResult.remaining;
-
-  const parametros = paramResult.extracted.map((item) => {
-    const sepIndex = item.indexOf(': ');
-    if (sepIndex === -1) return { label: item.trim(), value: '' };
-    return {
-      label: item.substring(0, sepIndex).trim(),
-      value: item.substring(sepIndex + 2).trim(),
-    };
-  });
-
-  return {
-    mainNotes: mainNotes.trim(),
-    tarefas: tarResult.extracted,
-    parametros,
-    produtos: prodResult.extracted,
-  };
+function parseVisitNotes(notes?: string | null): ParsedVisitSection {
+  return parseVisitSection(notes);
 }
 
 function evaluateWaterParamStatus(
@@ -160,15 +122,18 @@ function evaluateWaterParamStatus(
   return { status: 'neutral', text: 'Medido' };
 }
 
-const renderNotes = (notes: string) => {
-  if (!notes) return null;
-
-  const { mainNotes, tarefas, parametros, produtos } = parseVisitNotes(notes);
+const renderSectionDetails = (
+  section: ParsedVisitSection,
+  rawFallback?: string
+) => {
+  const { mainNotes, tarefas, parametros, produtos } = section;
 
   if (tarefas.length === 0 && parametros.length === 0 && produtos.length === 0) {
+    const text = mainNotes || rawFallback || '';
+    if (!text) return null;
     return (
       <p className="text-xs sm:text-sm text-[#1E1B2E] dark:text-[#EDE8F7] bg-[#FAF9FC] dark:bg-[#1E1631] p-4 rounded-xl border border-[#E6E2F0] dark:border-[#2E2348] whitespace-pre-wrap">
-        {notes}
+        {text}
       </p>
     );
   }
@@ -246,6 +211,11 @@ const renderNotes = (notes: string) => {
   );
 };
 
+const renderNotes = (notes: string) => {
+  if (!notes) return null;
+  return renderSectionDetails(parseVisitNotes(notes), notes);
+};
+
 export default function ClientPanel() {
   const { userProfile } = useAuth();
   const navigate = useNavigate();
@@ -285,6 +255,11 @@ export default function ClientPanel() {
   const [invoices, setInvoices] = useState<NfseInvoiceRecord[]>([]);
   const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
   const [isChlorineFree, setIsChlorineFree] = useState(false);
+  const [selectedHeroPoolIdx, setSelectedHeroPoolIdx] = useState(0);
+  const [portalQuotes, setPortalQuotes] = useState<PublicQuotePayload[]>([]);
+  const [respondingQuoteId, setRespondingQuoteId] = useState<string | null>(null);
+  const [rejectingQuoteId, setRejectingQuoteId] = useState<string | null>(null);
+  const [rejectQuoteReason, setRejectQuoteReason] = useState('');
   const hasLoadedClientRef = useRef(false);
   const isFetchingRef = useRef(false);
 
@@ -295,18 +270,25 @@ export default function ClientPanel() {
     [clientData, payments, customStartDate]
   );
 
-  // Dados consolidados da última visita para o Cartão de Status da Piscina
+  // Dados consolidados da última visita para o Cartão de Status da Piscina (suporta múltiplas piscinas)
   const latestPoolStatus = useMemo(() => {
     if (!visits || visits.length === 0) return null;
     const latest = visits[0];
-    const parsed = parseVisitNotes(latest.notes);
-    const photos: string[] = Array.isArray(latest.photo_urls) && latest.photo_urls.length > 0
+    const parsedMulti = parseMultiPoolVisit(latest.notes, latest.photo_urls, latest.photo_url);
+    const poolCount = parsedMulti.pools.length;
+    const safePoolIdx = selectedHeroPoolIdx < poolCount ? selectedHeroPoolIdx : 0;
+    const activePool: ParsedPoolVisitReport = parsedMulti.pools[safePoolIdx] || parsedMulti.pools[0];
+
+    const fallbackPhotos: string[] = Array.isArray(latest.photo_urls) && latest.photo_urls.length > 0
       ? latest.photo_urls
       : latest.photo_url
       ? [latest.photo_url]
       : [];
+    const activePoolPhotos = parsedMulti.isMultiPool
+      ? activePool.photos
+      : fallbackPhotos;
 
-    const evaluatedParams = parsed.parametros.map((p) => ({
+    const evaluatedParams = activePool.parametros.map((p) => ({
       ...p,
       eval: evaluateWaterParamStatus(p.label, p.value, isChlorineFree),
     }));
@@ -316,8 +298,12 @@ export default function ClientPanel() {
 
     return {
       visit: latest,
-      heroPhoto: photos[0] || null,
-      totalPhotos: photos.length,
+      isMultiPool: parsedMulti.isMultiPool,
+      pools: parsedMulti.pools,
+      activePoolIndex: safePoolIdx,
+      activePoolName: activePool.poolName,
+      heroPhoto: activePoolPhotos[0] || (!parsedMulti.isMultiPool ? fallbackPhotos[0] || null : null),
+      totalPhotos: activePoolPhotos.length,
       dateLabel: latest.date
         ? new Date(latest.date).toLocaleDateString('pt-BR', {
             day: '2-digit',
@@ -333,15 +319,15 @@ export default function ClientPanel() {
         : '',
       technicianName: latest.employeeId ? employeesMap[latest.employeeId] || 'Equipe Técnica' : 'Equipe Técnica',
       params: evaluatedParams,
-      tasksCount: parsed.tarefas.length,
+      tasksCount: activePool.tarefas.length,
       overallStatus: hasAttention
         ? 'Em equilíbrio assistido'
-        : hasIdeal || parsed.tarefas.length > 0
+        : hasIdeal || activePool.tarefas.length > 0
         ? 'Água tratada e pronta para uso'
         : 'Último atendimento registrado',
       isOptimal: !hasAttention,
     };
-  }, [visits, employeesMap, isChlorineFree]);
+  }, [visits, employeesMap, isChlorineFree, selectedHeroPoolIdx]);
 
   // Série cronológica de pH e Cloro das últimas visitas para o Gráfico de Evolução da Água
   const waterHistoryPoints = useMemo<WaterHistoryPoint[]>(() => {
@@ -357,7 +343,9 @@ export default function ClientPanel() {
     const extracted: WaterHistoryPoint[] = [];
 
     for (const v of visits) {
-      const parsed = parseVisitNotes(v.notes);
+      const parsedMulti = parseMultiPoolVisit(v.notes, v.photo_urls, v.photo_url);
+      const poolWithParams = parsedMulti.pools.find((p) => p.parametros.length > 0) || parsedMulti.pools[0];
+      const parsed = poolWithParams || parseVisitNotes(v.notes);
       if (parsed.parametros.length === 0) continue;
 
       let phRaw: string | null = null;
@@ -440,13 +428,14 @@ export default function ClientPanel() {
           setIsChlorineFree(true);
         }
 
-        // Fetch Visits
+        // Fetch Visits (exibe apenas as 3 visitas mais recentes no portal do cliente)
         const { data: vSnap } = await supabase
           .from('visits')
           .select('*')
           .eq('client_id', fullClient.id)
           .eq('admin_id', fullClient.admin_id)
-          .order('date', { ascending: false });
+          .order('date', { ascending: false })
+          .limit(3);
 
         if (vSnap) {
           setVisits(vSnap.map((d) => ({ ...d, employeeId: d.employee_id })));
@@ -464,6 +453,11 @@ export default function ClientPanel() {
         listNfseInvoices(fullClient.id)
           .then((list) => setInvoices(list.filter((i) => i.status === 'autorizada')))
           .catch(() => setInvoices([]));
+
+        // Fetch one-off service quotes linked to this client
+        listClientPortalQuotes()
+          .then((list) => setPortalQuotes(list))
+          .catch(() => setPortalQuotes([]));
 
         // Fetch pool treatment preference (e.g. chlorine-free pool)
         listClientPoolPreferences(fullClient.id)
@@ -580,6 +574,29 @@ export default function ClientPanel() {
     );
   }
 
+  const handlePortalQuoteDecision = async (quoteId: string, decision: 'approve' | 'reject') => {
+    setRespondingQuoteId(quoteId);
+    try {
+      const updated = await respondClientPortalQuote(
+        quoteId,
+        decision,
+        decision === 'reject' ? rejectQuoteReason.trim() : undefined
+      );
+      setPortalQuotes((prev) => prev.map((q) => (q.id === quoteId ? updated : q)));
+      setRejectingQuoteId(null);
+      setRejectQuoteReason('');
+      if (decision === 'approve') {
+        toast.success('Orçamento aprovado! A equipe foi avisada e entrará em contato para agendar.');
+      } else {
+        toast.info('Orçamento marcado como recusado.');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Não foi possível registrar sua resposta.');
+    } finally {
+      setRespondingQuoteId(null);
+    }
+  };
+
   const dueDate = clientData?.dueDate
     ? new Date(clientData.dueDate + 'T12:00:00').toLocaleDateString('pt-BR')
     : 'Não definida';
@@ -636,6 +653,157 @@ export default function ClientPanel() {
           </div>
 
           {/* Cartão de Status da Piscina (Resumo Visual da Última Visita) */}
+          {/* Orçamentos de Serviços Avulsos (Aprovação direta no Portal do Cliente) */}
+          {portalQuotes.length > 0 && (
+            <section className="rs-card overflow-hidden border-[#DDD6EB]">
+              <div className="px-5 py-3.5 bg-[#FAF9FC] dark:bg-[#1E192B] border-b border-[#EFEBF7] dark:border-[#2C2540] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FileText size={18} className="text-[#6B21A8] dark:text-[#C084FC]" />
+                  <h2 className="text-sm sm:text-base font-extrabold text-[#1E1B2E] dark:text-[#F4F1FA]">
+                    Orçamentos de Serviços Avulsos
+                  </h2>
+                </div>
+                {portalQuotes.some((q) => q.status === 'pendente' && !q.expired) && (
+                  <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                    {portalQuotes.filter((q) => q.status === 'pendente' && !q.expired).length} pendente(s)
+                  </span>
+                )}
+              </div>
+
+              <div className="divide-y divide-[#EFEBF7] dark:divide-[#2C2540]">
+                {portalQuotes.map((quote) => {
+                  const qId = quote.id || quote.token;
+                  const canRespond = quote.status === 'pendente' && !quote.expired && Boolean(quote.id);
+                  const isBusy = respondingQuoteId === qId;
+                  return (
+                    <div key={qId} className="p-5 space-y-3">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-base font-bold text-[#1E1B2E] dark:text-[#F4F1FA]">
+                              {quote.title}
+                            </h3>
+                            {quote.status === 'pendente' && !quote.expired && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                                <Clock size={11} /> Aguardando aprovação
+                              </span>
+                            )}
+                            {quote.status === 'pendente' && quote.expired && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 border border-gray-200">
+                                <Clock size={11} /> Expirado
+                              </span>
+                            )}
+                            {quote.status === 'aprovado' && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <CheckCircle2 size={11} /> Aprovado · Aguardando agendamento
+                              </span>
+                            )}
+                            {quote.status === 'agendado' && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-purple-50 text-[#6B21A8] border border-purple-200">
+                                <Calendar size={11} /> Agendado{quote.scheduledDate ? ` para ${quote.scheduledDate.split('-').reverse().join('/')}` : ''}
+                              </span>
+                            )}
+                            {quote.status === 'recusado' && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-200">
+                                <XCircle size={11} /> Recusado
+                              </span>
+                            )}
+                          </div>
+                          {quote.description && (
+                            <p className="text-xs text-[#6B6782] dark:text-[#A89EC0] whitespace-pre-line leading-relaxed">
+                              {quote.description}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <p className="text-xl font-black text-[#2E0B5C] dark:text-[#E9D5FF] tabular-nums">
+                            {Number(quote.price || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                          </p>
+                          {quote.validUntil && (
+                            <p className="text-[11px] text-[#6B6782] dark:text-[#A89EC0]">
+                              Válido até {quote.validUntil.split('-').reverse().join('/')}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {Array.isArray(quote.items) && quote.items.length > 0 && (
+                        <div className="rounded-xl bg-[#FAF9FC] dark:bg-[#1E192B] border border-[#EFEBF7] dark:border-[#2C2540] divide-y divide-[#EFEBF7] dark:divide-[#2C2540]">
+                          {quote.items.map((item, idx) => (
+                            <div key={idx} className="px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
+                              <span className="text-[#1E1B2E] dark:text-[#F4F1FA]">{item.description}</span>
+                              <span className="font-bold tabular-nums text-[#1E1B2E] dark:text-[#F4F1FA]">
+                                {Number(item.amount || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {canRespond && quote.id && (
+                        <div className="space-y-2.5 pt-1">
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handlePortalQuoteDecision(quote.id!, 'approve')}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors disabled:opacity-50 cursor-pointer"
+                            >
+                              {isBusy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                              Aprovar Orçamento
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setRejectingQuoteId(rejectingQuoteId === quote.id ? null : quote.id!);
+                                setRejectQuoteReason('');
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-red-50 text-red-600 border border-red-200 text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                            >
+                              <XCircle size={14} />
+                              Recusar
+                            </button>
+                          </div>
+
+                          {rejectingQuoteId === quote.id && (
+                            <div className="rounded-xl bg-[#FAF9FC] border border-red-200 p-3 space-y-2">
+                              <input
+                                type="text"
+                                value={rejectQuoteReason}
+                                onChange={(e) => setRejectQuoteReason(e.target.value)}
+                                placeholder="Motivo da recusa (opcional)"
+                                className="w-full px-3 py-1.5 text-xs border border-[#DDD6EB] rounded-lg bg-white outline-none focus:border-red-400"
+                              />
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setRejectingQuoteId(null)}
+                                  className="px-3 py-1 text-xs text-[#6B6782] hover:bg-gray-100 rounded-lg cursor-pointer"
+                                >
+                                  Cancelar
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handlePortalQuoteDecision(quote.id!, 'reject')}
+                                  className="px-3 py-1 text-xs font-bold bg-red-600 hover:bg-red-700 text-white rounded-lg cursor-pointer disabled:opacity-50"
+                                >
+                                  Confirmar Recusa
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           {latestPoolStatus && (
             <section className="rs-card overflow-hidden">
               <div className="grid grid-cols-1 md:grid-cols-12 items-stretch">
@@ -681,7 +849,11 @@ export default function ClientPanel() {
                       <div className="w-12 h-12 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center mb-2.5 relative z-10">
                         <Droplets size={24} className="text-cyan-200" />
                       </div>
-                      <p className="text-sm font-bold relative z-10">Status da Sua Piscina</p>
+                      <p className="text-sm font-bold relative z-10">
+                        {latestPoolStatus.isMultiPool
+                          ? `Status — ${latestPoolStatus.activePoolName}`
+                          : 'Status da Sua Piscina'}
+                      </p>
                       <p className="text-xs text-purple-100/85 mt-0.5 relative z-10">
                         Último atendimento em {latestPoolStatus.dateLabel}
                       </p>
@@ -695,7 +867,11 @@ export default function ClientPanel() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h2 className="text-base sm:text-lg font-extrabold text-[#1E1B2E] dark:text-[#F4F1FA] flex items-center gap-2">
                         <Droplets size={18} className="text-[#6B21A8] dark:text-[#C084FC] shrink-0" />
-                        <span>Status da Piscina</span>
+                        <span>
+                          {latestPoolStatus.isMultiPool
+                            ? `Status — ${latestPoolStatus.activePoolName}`
+                            : 'Status da Piscina'}
+                        </span>
                       </h2>
                       <span
                         className={`inline-flex items-center gap-1.5 text-xs font-bold ${
@@ -712,6 +888,28 @@ export default function ClientPanel() {
                         <span>{latestPoolStatus.overallStatus}</span>
                       </span>
                     </div>
+
+                    {latestPoolStatus.isMultiPool && latestPoolStatus.pools.length > 1 && (
+                      <div className="flex gap-1.5 overflow-x-auto pb-1 pt-0.5">
+                        {latestPoolStatus.pools.map((pool, pIdx) => {
+                          const isSelected = pIdx === latestPoolStatus.activePoolIndex;
+                          return (
+                            <button
+                              key={pool.poolIndex}
+                              type="button"
+                              onClick={() => setSelectedHeroPoolIdx(pIdx)}
+                              className={`px-3 py-1 rounded-lg text-xs font-bold border transition-colors shrink-0 cursor-pointer ${
+                                isSelected
+                                  ? 'bg-[#6B21A8] text-white border-[#6B21A8]'
+                                  : 'bg-[#FAF9FC] dark:bg-[#1E1631] text-[#5B21B6] dark:text-[#D8B4FE] border-[#E6E2F0] dark:border-[#342754] hover:bg-[#F3E8FF]'
+                              }`}
+                            >
+                              {pool.poolName}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#6B6782] dark:text-[#A89EC0]">
                       <span>Última visita: {latestPoolStatus.dateLabel}{latestPoolStatus.timeLabel ? ` às ${latestPoolStatus.timeLabel}` : ''}</span>
@@ -833,54 +1031,152 @@ export default function ClientPanel() {
               </span>
             </div>
             <div className="divide-y divide-[#EFEBF7] dark:divide-[#2E2348]">
-              {visits.map((v) => (
-                <div key={v.id} className="p-4 sm:p-5 hover:bg-[#FAF8FF] dark:hover:bg-[#1E1631]/60 transition-colors">
-                  <div className="flex flex-wrap justify-between items-start gap-2 mb-2">
-                    <div className="flex items-center text-[#6B21A8] dark:text-[#D8B4FE] font-bold text-sm tabular-nums">
-                      <CheckCircle size={16} className="mr-2 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      {v.date ? new Date(v.date).toLocaleString('pt-BR') : 'Data Indisponível'}
-                    </div>
-                    {v.employeeId && (
-                      <div className="text-xs font-medium text-[#6B6782] dark:text-[#A89EC0]">
-                        Técnico:{' '}
-                        <span className="text-[#1E1B2E] dark:text-[#F4F1FA] font-semibold">
-                          {employeesMap[v.employeeId] || 'Desconhecido'}
-                        </span>
+              {visits.map((v) => {
+                const parsedMulti = parseMultiPoolVisit(v.notes, v.photo_urls, v.photo_url);
+
+                return (
+                  <div key={v.id} className="p-4 sm:p-5 hover:bg-[#FAF8FF] dark:hover:bg-[#1E1631]/60 transition-colors">
+                    <div className="flex flex-wrap justify-between items-start gap-2 mb-2">
+                      <div className="flex items-center gap-2 flex-wrap text-[#6B21A8] dark:text-[#D8B4FE] font-bold text-sm tabular-nums">
+                        <CheckCircle size={16} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span>{v.date ? new Date(v.date).toLocaleString('pt-BR') : 'Data Indisponível'}</span>
+                        {parsedMulti.isMultiPool && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F3E8FF] dark:bg-[#2E1E52] text-[#6B21A8] dark:text-[#E9D5FF] text-[11px] font-bold">
+                            <Droplets size={11} />
+                            {parsedMulti.pools.length} piscinas
+                          </span>
+                        )}
                       </div>
+                      {v.employeeId && (
+                        <div className="text-xs font-medium text-[#6B6782] dark:text-[#A89EC0]">
+                          Técnico:{' '}
+                          <span className="text-[#1E1B2E] dark:text-[#F4F1FA] font-semibold">
+                            {employeesMap[v.employeeId] || 'Desconhecido'}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {parsedMulti.isMultiPool ? (
+                      <div className="space-y-4 mt-2.5">
+                        {parsedMulti.prefixNote && (
+                          <p className="text-xs font-semibold text-[#5B21B6] dark:text-[#D8B4FE] bg-[#F5F0FF] dark:bg-[#23193B] px-3 py-2 rounded-lg border border-[#E6DCF8] dark:border-[#342754]">
+                            {parsedMulti.prefixNote}
+                          </p>
+                        )}
+                        {parsedMulti.pools.map((pool) => (
+                          <div
+                            key={pool.poolIndex}
+                            className="rounded-xl border border-[#DDD6EB] dark:border-[#342754] bg-white dark:bg-[#171126] overflow-hidden shadow-2xs"
+                          >
+                            <div className="px-3.5 py-2.5 bg-gradient-to-r from-[#F5F0FF] to-[#FAF9FC] dark:from-[#251A3E] dark:to-[#1E1631] border-b border-[#EFEBF7] dark:border-[#2E2348] flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="w-6 h-6 rounded-lg bg-[#6B21A8] text-white text-xs font-extrabold flex items-center justify-center shrink-0">
+                                  {pool.poolIndex}
+                                </span>
+                                <span className="text-sm font-extrabold text-[#1E1B2E] dark:text-[#F4F1FA] truncate">
+                                  {pool.poolName}
+                                </span>
+                              </div>
+                              {pool.photos.length > 0 && (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#6B21A8] dark:text-[#D8B4FE] shrink-0">
+                                  <Camera size={12} />
+                                  {pool.photos.length} {pool.photos.length === 1 ? 'foto' : 'fotos'}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="p-3.5 space-y-3">
+                              {renderSectionDetails(pool)}
+
+                              {pool.photos.length > 0 && (
+                                <div>
+                                  <h4 className="text-[11px] font-bold text-[#6B21A8] dark:text-[#C084FC] uppercase tracking-wider mb-2">
+                                    Fotos — {pool.poolName}
+                                  </h4>
+                                  <div className="flex gap-2.5 overflow-x-auto pb-1">
+                                    {pool.photos.map((photo: string, pIdx: number) => (
+                                      <button
+                                        key={pIdx}
+                                        type="button"
+                                        onClick={() => setFullscreenImage(photo)}
+                                        className="relative group shrink-0 rounded-xl overflow-hidden border border-[#E6E2F0] dark:border-[#2E2348] shadow-xs cursor-pointer"
+                                      >
+                                        <img
+                                          src={photo}
+                                          alt={`${pool.poolName} - Foto ${pIdx + 1}`}
+                                          referrerPolicy="no-referrer"
+                                          className="w-28 h-28 sm:w-36 sm:h-36 object-cover group-hover:opacity-90 transition-opacity"
+                                        />
+                                        <span className="absolute bottom-1.5 left-1.5 right-1.5 bg-black/65 text-white text-[10px] font-bold px-1.5 py-0.5 rounded truncate text-left">
+                                          {pool.poolName} · Foto {pIdx + 1}
+                                        </span>
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+
+                        {parsedMulti.unlinkedPhotos.length > 0 && (
+                          <div className="pt-1">
+                            <p className="text-[11px] font-bold text-[#6B6782] dark:text-[#A89EC0] uppercase tracking-wider mb-2">
+                              Outras fotos do atendimento
+                            </p>
+                            <div className="flex gap-2.5 overflow-x-auto pb-1">
+                              {parsedMulti.unlinkedPhotos.map((photo: string, idx: number) => (
+                                <img
+                                  key={idx}
+                                  src={photo}
+                                  alt={`Foto adicional ${idx + 1}`}
+                                  referrerPolicy="no-referrer"
+                                  onClick={() => setFullscreenImage(photo)}
+                                  className="w-28 h-28 sm:w-36 sm:h-36 object-cover rounded-xl shadow-xs border border-[#E6E2F0] dark:border-[#2E2348] cursor-pointer hover:opacity-90 transition-opacity shrink-0"
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        {v.notes && renderNotes(v.notes)}
+
+                        {/* Legacy single photo support */}
+                        {v.photo_url && (!v.photo_urls || v.photo_urls.length === 0) && (
+                          <div className="mt-3">
+                            <img
+                              src={v.photo_url}
+                              alt="Foto da visita"
+                              referrerPolicy="no-referrer"
+                              onClick={() => setFullscreenImage(v.photo_url)}
+                              className="w-28 h-28 sm:w-36 sm:h-36 object-cover rounded-xl shadow-xs border border-[#E6E2F0] dark:border-[#2E2348] cursor-pointer hover:opacity-90 transition-opacity"
+                            />
+                          </div>
+                        )}
+
+                        {/* Modern multiple photos support */}
+                        {v.photo_urls && v.photo_urls.length > 0 && (
+                          <div className="mt-3 flex gap-2.5 overflow-x-auto pb-2">
+                            {v.photo_urls.map((photo: string, index: number) => (
+                              <img
+                                key={index}
+                                src={photo}
+                                alt={`Foto da visita ${index + 1}`}
+                                referrerPolicy="no-referrer"
+                                onClick={() => setFullscreenImage(photo)}
+                                className="w-28 h-28 sm:w-36 sm:h-36 object-cover rounded-xl shadow-xs border border-[#E6E2F0] dark:border-[#2E2348] cursor-pointer hover:opacity-90 transition-opacity shrink-0"
+                              />
+                            ))}
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
-                  {v.notes && renderNotes(v.notes)}
-
-                  {/* Legacy single photo support */}
-                  {v.photo_url && (!v.photo_urls || v.photo_urls.length === 0) && (
-                    <div className="mt-3">
-                      <img
-                        src={v.photo_url}
-                        alt="Foto da visita"
-                        referrerPolicy="no-referrer"
-                        onClick={() => setFullscreenImage(v.photo_url)}
-                        className="w-28 h-28 sm:w-36 sm:h-36 object-cover rounded-xl shadow-xs border border-[#E6E2F0] dark:border-[#2E2348] cursor-pointer hover:opacity-90 transition-opacity"
-                      />
-                    </div>
-                  )}
-
-                  {/* Modern multiple photos support */}
-                  {v.photo_urls && v.photo_urls.length > 0 && (
-                    <div className="mt-3 flex gap-2.5 overflow-x-auto pb-2">
-                      {v.photo_urls.map((photo: string, index: number) => (
-                        <img
-                          key={index}
-                          src={photo}
-                          alt={`Foto da visita ${index + 1}`}
-                          referrerPolicy="no-referrer"
-                          onClick={() => setFullscreenImage(photo)}
-                          className="w-28 h-28 sm:w-36 sm:h-36 object-cover rounded-xl shadow-xs border border-[#E6E2F0] dark:border-[#2E2348] cursor-pointer hover:opacity-90 transition-opacity shrink-0"
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))}
+                );
+              })}
               {visits.length === 0 && (
                 <p className="p-8 text-center text-[#6B6782] dark:text-[#A89EC0] text-sm">
                   Nenhuma visita registrada ainda.

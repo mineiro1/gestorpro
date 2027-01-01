@@ -966,20 +966,25 @@ app.post(['/api/chat/upload', '/chat/upload'], async (req, res) => {
     const rawBase64 = mediaBase64.includes('base64,') ? mediaBase64.split('base64,')[1] : mediaBase64;
     const buffer = Buffer.from(rawBase64, 'base64');
 
+    const cleanMimeType = typeof mimeType === 'string' && mimeType.trim()
+      ? mimeType.split(';')[0].trim().toLowerCase()
+      : 'application/octet-stream';
+
     let ext = 'bin';
-    if (mimeType?.includes('png')) ext = 'png';
-    else if (mimeType?.includes('jpeg') || mimeType?.includes('jpg')) ext = 'jpg';
-    else if (mimeType?.includes('webp')) ext = 'webp';
-    else if (mimeType?.includes('mp4')) ext = 'mp4';
-    else if (mimeType?.includes('webm')) ext = 'webm';
-    else if (mimeType?.includes('ogg')) ext = 'ogg';
-    else if (mimeType?.includes('mp3') || mimeType?.includes('mpeg')) ext = 'mp3';
-    else if (mimeType?.includes('pdf')) ext = 'pdf';
+    if (cleanMimeType.includes('png')) ext = 'png';
+    else if (cleanMimeType.includes('jpeg') || cleanMimeType.includes('jpg')) ext = 'jpg';
+    else if (cleanMimeType.includes('webp')) ext = 'webp';
+    else if (cleanMimeType.includes('mp4') || cleanMimeType.includes('m4a') || cleanMimeType.includes('aac')) ext = 'mp4';
+    else if (cleanMimeType.includes('webm')) ext = 'webm';
+    else if (cleanMimeType.includes('ogg')) ext = 'ogg';
+    else if (cleanMimeType.includes('mp3') || cleanMimeType.includes('mpeg')) ext = 'mp3';
+    else if (cleanMimeType.includes('pdf')) ext = 'pdf';
 
     let fileName = '';
     if (customFileName && typeof customFileName === 'string') {
-      const sanitized = customFileName.trim().replace(/[^a-zA-Z0-9._-]/g, '_');
-      fileName = sanitized.endsWith(`.${ext}`) ? sanitized : `${sanitized}.${ext}`;
+      const sanitized = customFileName.trim().replace(/\.\.+/g, '_').replace(/[^a-zA-Z0-9._-]/g, '_');
+      const hasKnownExt = /\.(webm|ogg|mp4|m4a|mp3|png|jpg|jpeg|webp|pdf)$/i.test(sanitized);
+      fileName = hasKnownExt ? sanitized.replace(/\.(webm|ogg|mp4|m4a|mp3)$/i, `.${ext}`) : `${sanitized}.${ext}`;
     } else {
       fileName = `${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
     }
@@ -987,7 +992,7 @@ app.post(['/api/chat/upload', '/chat/upload'], async (req, res) => {
 
     const { error: uploadErr } = await supabaseAdmin.storage
       .from('chat-media')
-      .upload(fileName, buffer, { contentType: mimeType || 'application/octet-stream', upsert: true });
+      .upload(fileName, buffer, { contentType: cleanMimeType, upsert: true });
 
     if (uploadErr) return res.status(500).json({ error: uploadErr.message });
 
@@ -1500,11 +1505,36 @@ app.post(['/api/chat/sync-status', '/chat/sync-status'], async (req, res) => {
 
 // --- 2. ASTRACALLS ENDPOINTS ---
 
-// Status
+// Status (isolado estritamente por admin autenticado)
 app.get(['/api/astracalls/status', '/astracalls/status'], async (req, res) => {
   try {
-    const astracallsUrl = 'https://calls.rspiscinas.app.br';
-    const astracallsApiKey = 'rs_piscinas_segredo_2026';
+    const supabaseAdmin = getSupabaseAdmin();
+    const actor = await authenticateCallsActor(req, res, supabaseAdmin, ['admin', 'manager']);
+    if (!actor) return;
+
+    const { data: adminRow } = await supabaseAdmin
+      .from('users')
+      .select('whatsapp_settings')
+      .eq('id', actor.adminId)
+      .maybeSingle();
+
+    const wa = adminRow?.whatsapp_settings || {};
+    const astracallsUrl = String(wa.astracallsUrl || '').trim().replace(/\/$/, '');
+    const astracallsApiKey = String(wa.astracallsApiKey || '').trim();
+    const configuredSessionId = String(wa.astracallsSessionId || '').trim();
+
+    if (!astracallsUrl) {
+      return res.json({
+        online: false,
+        configured: false,
+        serverUrl: '',
+        sessionsCount: 0,
+        sessions: [],
+        webhookConfig: null,
+        message: 'AstraCalls não configurado nesta conta.'
+      });
+    }
+
     const [healthRes, sessionsRes, webhookRes] = await Promise.allSettled([
       fetch(`${astracallsUrl}/health`),
       fetch(`${astracallsUrl}/api/sessions`, { headers: { 'X-Api-Key': astracallsApiKey } }),
@@ -1517,23 +1547,45 @@ app.get(['/api/astracalls/status', '/astracalls/status'], async (req, res) => {
     if (healthRes.status === 'fulfilled' && healthRes.value.ok) isOnline = true;
     if (sessionsRes.status === 'fulfilled' && sessionsRes.value.ok) {
       const sData = await sessionsRes.value.json().catch(() => ({}));
-      sessions = sData.sessions || [];
+      const allSessions = Array.isArray(sData.sessions) ? sData.sessions : [];
+      sessions = configuredSessionId
+        ? allSessions.filter((s) => s?.id === configuredSessionId)
+        : allSessions;
       if (sessions.length > 0) isOnline = true;
     }
     if (webhookRes.status === 'fulfilled' && webhookRes.value.ok) {
       webhookConfig = await webhookRes.value.json().catch(() => null);
     }
-    return res.json({ online: isOnline, serverUrl: astracallsUrl, sessionsCount: sessions.length, sessions, webhookConfig });
+    return res.json({ online: isOnline, configured: true, serverUrl: astracallsUrl, sessionsCount: sessions.length, sessions, webhookConfig });
   } catch (e) {
     return res.status(500).json({ error: e.message, online: false });
   }
 });
 
-// Test Message
+// Test Message (isolado estritamente por admin autenticado)
 app.post(['/api/astracalls/test-message', '/astracalls/test-message'], async (req, res) => {
   try {
+    const supabaseAdmin = getSupabaseAdmin();
+    const actor = await authenticateCallsActor(req, res, supabaseAdmin, ['admin', 'manager']);
+    if (!actor) return;
+
     const { phone, message } = req.body;
     if (!phone) return res.status(400).json({ error: "Telefone obrigatório" });
+
+    const { data: adminRow } = await supabaseAdmin
+      .from('users')
+      .select('whatsapp_settings')
+      .eq('id', actor.adminId)
+      .maybeSingle();
+
+    const wa = adminRow?.whatsapp_settings || {};
+    const astracallsUrl = String(wa.astracallsUrl || '').trim().replace(/\/$/, '');
+    const astracallsApiKey = String(wa.astracallsApiKey || '').trim();
+    let sessionId = String(wa.astracallsSessionId || '').trim();
+
+    if (!astracallsUrl || !astracallsApiKey) {
+      return res.status(400).json({ error: 'Configure a URL e a API Key do AstraCalls nas Configurações da sua conta antes de testar.' });
+    }
 
     const cleanDigits = String(phone).replace(/\D/g, '');
     let baseNum = cleanDigits;
@@ -1561,18 +1613,20 @@ app.post(['/api/astracalls/test-message', '/astracalls/test-message'], async (re
     if (thirteenDigit) numbersToTry.push(thirteenDigit);
     if (!twelveDigit && !thirteenDigit) numbersToTry.push(baseNum);
 
-    const astracallsUrl = 'https://calls.rspiscinas.app.br';
-    const astracallsApiKey = 'rs_piscinas_segredo_2026';
-    let sessionId = '8090cca3add0b8eb3e41efb9eec363e4';
+    if (!sessionId) {
+      try {
+        const sRes = await fetch(`${astracallsUrl}/api/sessions`, { headers: { 'X-Api-Key': astracallsApiKey } });
+        if (sRes.ok) {
+          const sData = await sRes.json();
+          const active = sData?.sessions?.find(s => s.state === 'open' || s.paired) || sData?.sessions?.[0];
+          if (active?.id) sessionId = active.id;
+        }
+      } catch (e) {}
+    }
 
-    try {
-      const sRes = await fetch(`${astracallsUrl}/api/sessions`, { headers: { 'X-Api-Key': astracallsApiKey } });
-      if (sRes.ok) {
-        const sData = await sRes.json();
-        const active = sData?.sessions?.find(s => s.state === 'open' || s.paired) || sData?.sessions?.[0];
-        if (active?.id) sessionId = active.id;
-      }
-    } catch (e) {}
+    if (!sessionId) {
+      return res.status(400).json({ error: 'Configure ou pareie o Session ID do AstraCalls na sua conta antes de testar.' });
+    }
 
     let lastError = null;
     let successData = null;
@@ -1587,8 +1641,8 @@ app.post(['/api/astracalls/test-message', '/astracalls/test-message'], async (re
             to: targetNum,
             recipient: targetNum,
             phone: targetNum,
-            text: message || '🏊 Olá! Mensagem de teste oficial do servidor AstraCalls da RS Piscinas.',
-            message: message || '🏊 Olá! Mensagem de teste oficial do servidor AstraCalls da RS Piscinas.'
+            text: message || 'Olá! Mensagem de teste do servidor AstraCalls da sua conta.',
+            message: message || 'Olá! Mensagem de teste do servidor AstraCalls da sua conta.'
           })
         });
 
@@ -1614,22 +1668,32 @@ app.post(['/api/astracalls/test-message', '/astracalls/test-message'], async (re
   }
 });
 
-// Standardize Phones
+// Standardize Phones (isolado estritamente aos clientes e contatos do admin autenticado)
 app.post(['/api/admin/standardize-phones', '/admin/standardize-phones'], async (req, res) => {
   try {
     const supabaseAdmin = getSupabaseAdmin();
+    const actor = await authenticateCallsActor(req, res, supabaseAdmin, ['admin']);
+    if (!actor) return;
+
     let updatedClientsCount = 0;
     let updatedContactsCount = 0;
     const details = [];
 
-    const { data: clients } = await supabaseAdmin.from('clients').select('id, name, phone');
+    const { data: clients } = await supabaseAdmin
+      .from('clients')
+      .select('id, name, phone')
+      .eq('admin_id', actor.adminId);
     if (clients) {
       for (const client of clients) {
         if (!client.phone) continue;
         const currentPhone = String(client.phone).trim();
         const standardized = formatAstraCallsNumber(currentPhone);
         if (standardized && standardized !== currentPhone) {
-          const { error: updErr } = await supabaseAdmin.from('clients').update({ phone: standardized }).eq('id', client.id);
+          const { error: updErr } = await supabaseAdmin
+            .from('clients')
+            .update({ phone: standardized })
+            .eq('id', client.id)
+            .eq('admin_id', actor.adminId);
           if (!updErr) {
             updatedClientsCount++;
             details.push({ type: 'client', id: client.id, name: client.name, oldPhone: currentPhone, newPhone: standardized });
@@ -1638,14 +1702,21 @@ app.post(['/api/admin/standardize-phones', '/admin/standardize-phones'], async (
       }
     }
 
-    const { data: contacts } = await supabaseAdmin.from('agenda_contacts').select('id, name, phone');
+    const { data: contacts } = await supabaseAdmin
+      .from('agenda_contacts')
+      .select('id, name, phone')
+      .eq('admin_id', actor.adminId);
     if (contacts) {
       for (const contact of contacts) {
         if (!contact.phone) continue;
         const currentPhone = String(contact.phone).trim();
         const standardized = formatAstraCallsNumber(currentPhone);
         if (standardized && standardized !== currentPhone) {
-          const { error: updErr } = await supabaseAdmin.from('agenda_contacts').update({ phone: standardized }).eq('id', contact.id);
+          const { error: updErr } = await supabaseAdmin
+            .from('agenda_contacts')
+            .update({ phone: standardized })
+            .eq('id', contact.id)
+            .eq('admin_id', actor.adminId);
           if (!updErr) {
             updatedContactsCount++;
             details.push({ type: 'agenda_contact', id: contact.id, name: contact.name, oldPhone: currentPhone, newPhone: standardized });
@@ -1838,56 +1909,234 @@ app.get(['/api/call/status', '/call/status'], async (req, res) => {
   }
 });
 
+const CALL_LOGS_LEGACY_OWNER_EMAIL = 'servincg@gmail.com';
+
+async function authenticateCallsActor(req, res, supabaseAdmin, allowedRoles) {
+  const authHeader = String(req.headers.authorization || '');
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) {
+    res.status(401).json({ success: false, error: 'Autenticação obrigatória.' });
+    return null;
+  }
+  const { data: userData, error: authErr } = await supabaseAdmin.auth.getUser(token);
+  if (authErr || !userData?.user) {
+    res.status(401).json({ success: false, error: 'Sessão inválida ou expirada.' });
+    return null;
+  }
+  const { data: profile } = await supabaseAdmin
+    .from('users')
+    .select('id, role, admin_id, email, name, active')
+    .eq('id', userData.user.id)
+    .maybeSingle();
+
+  if (!profile || profile.active === false) {
+    res.status(403).json({ success: false, error: 'Conta sem permissão ativa.' });
+    return null;
+  }
+  if (Array.isArray(allowedRoles) && !allowedRoles.includes(profile.role)) {
+    res.status(403).json({ success: false, error: 'Permissão insuficiente para esta ação.' });
+    return null;
+  }
+  return {
+    uid: profile.id,
+    role: profile.role,
+    adminId: (profile.admin_id || profile.id || '').trim(),
+    email: (profile.email || userData.user.email || '').trim().toLowerCase(),
+    name: profile.name || 'Colaborador',
+  };
+}
+
+function extractClientNameFromRecordingUrlJs(recordingUrl) {
+  if (!recordingUrl || typeof recordingUrl !== 'string') return '';
+  try {
+    const cleanPath = recordingUrl.split('?')[0];
+    const filePart = decodeURIComponent(cleanPath.split('/').pop() || '');
+    const markerIdx = filePart.indexOf('_ligacao_');
+    if (markerIdx > 0) {
+      const candidate = filePart.slice(0, markerIdx).replace(/_/g, ' ').trim();
+      if (candidate && candidate.toLowerCase() !== 'cliente') return candidate;
+    }
+  } catch (e) {}
+  return '';
+}
+
+function parseSettingsCallLogMetaJs(rowId, supabaseAdmin) {
+  try {
+    if (typeof rowId === 'string' && rowId.includes('__meta_')) {
+      const b64 = rowId.split('__meta_')[1];
+      const parsed = JSON.parse(Buffer.from(b64, 'base64').toString('utf-8'));
+      if (parsed && typeof parsed === 'object') {
+        let recUrl = parsed.recording_url || parsed.u || '';
+        if (recUrl && supabaseAdmin && !recUrl.startsWith('http://') && !recUrl.startsWith('https://') && !recUrl.startsWith('/')) {
+          const { data: pub } = supabaseAdmin.storage.from('chat-media').getPublicUrl(recUrl);
+          if (pub?.publicUrl) recUrl = pub.publicUrl;
+        }
+        return {
+          admin_id: parsed.admin_id || parsed.a || null,
+          call_id: parsed.call_id || parsed.ci || null,
+          client_id: parsed.client_id || parsed.cid || null,
+          client_name: parsed.client_name || parsed.cn || 'Cliente',
+          caller_name: parsed.caller_name || parsed.cl || 'Colaborador',
+          duration: Number(parsed.duration ?? parsed.d ?? 0),
+          status: parsed.status || parsed.st || 'completed',
+          recording_url: recUrl,
+        };
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+
+async function resolveClientAdminMapJs(supabaseAdmin, clientIds) {
+  const map = new Map();
+  const uniqueIds = Array.from(new Set(clientIds.filter((id) => typeof id === 'string' && id.trim().length > 0)));
+  if (uniqueIds.length === 0) return map;
+  try {
+    const { data: rows } = await supabaseAdmin.from('clients').select('id, admin_id, name').in('id', uniqueIds);
+    if (Array.isArray(rows)) {
+      for (const c of rows) {
+        if (c?.id && c?.admin_id) {
+          map.set(String(c.id), {
+            adminId: String(c.admin_id),
+            name: typeof c.name === 'string' ? c.name.trim() : '',
+          });
+        }
+      }
+    }
+  } catch (e) {}
+  return map;
+}
+
+function isCallOwnedByActorJs(item, actorAdminId, isLegacyOwner, clientAdminMap) {
+  const explicitAdminId = typeof item.admin_id === 'string' ? item.admin_id.trim() : '';
+  if (explicitAdminId) return explicitAdminId === actorAdminId;
+  const cid = typeof item.client_id === 'string' ? item.client_id.trim() : '';
+  if (cid && clientAdminMap.has(cid)) return clientAdminMap.get(cid)?.adminId === actorAdminId;
+  return isLegacyOwner;
+}
+
 app.get(['/api/calls/history', '/calls/history'], async (req, res) => {
   try {
     const supabaseAdmin = getSupabaseAdmin();
+    const actor = await authenticateCallsActor(req, res, supabaseAdmin, ['admin', 'manager', 'employee']);
+    if (!actor) return;
+    const isLegacyOwner = actor.email === CALL_LOGS_LEGACY_OWNER_EMAIL;
+
+    const dedicatedLogs = [];
+    try {
+      const { data: ownedRows } = await supabaseAdmin
+        .from('call_logs')
+        .select('*')
+        .eq('admin_id', actor.adminId)
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (Array.isArray(ownedRows)) {
+        for (const r of ownedRows) {
+          dedicatedLogs.push({
+            id: r.id,
+            admin_id: r.admin_id || actor.adminId,
+            call_id: r.call_id || r.id,
+            client_id: r.client_id || null,
+            client_name: r.client_name || 'Cliente',
+            caller_name: r.caller_name || 'Colaborador',
+            duration: Number(r.duration || 0),
+            status: r.status || 'completed',
+            has_recording: Boolean(r.has_recording || r.recording_url),
+            recording_url: r.recording_url || '',
+            created_at: r.created_at,
+          });
+        }
+      }
+      const { data: legacyRows } = await supabaseAdmin
+        .from('call_logs')
+        .select('*')
+        .is('admin_id', null)
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (Array.isArray(legacyRows)) {
+        for (const r of legacyRows) {
+          dedicatedLogs.push({
+            id: r.id,
+            admin_id: null,
+            call_id: r.call_id || r.id,
+            client_id: r.client_id || null,
+            client_name: r.client_name || 'Cliente',
+            caller_name: r.caller_name || 'Colaborador',
+            duration: Number(r.duration || 0),
+            status: r.status || 'completed',
+            has_recording: Boolean(r.has_recording || r.recording_url),
+            recording_url: r.recording_url || '',
+            created_at: r.created_at,
+          });
+        }
+      }
+    } catch (e) {}
+
     const { data: rows } = await supabaseAdmin
       .from('settings')
       .select('id, monthlyprice, updated_at')
       .like('id', 'call_log_%')
       .order('updated_at', { ascending: false })
-      .limit(100);
+      .limit(200);
 
     const dbLogs = [];
     if (rows && rows.length > 0) {
       for (const r of rows) {
-        try {
-          if (r.id.includes('__meta_')) {
-            const b64 = r.id.split('__meta_')[1];
-            const parsed = JSON.parse(Buffer.from(b64, 'base64').toString('utf-8'));
-            dbLogs.push({
-              id: r.id,
-              call_id: parsed.call_id || r.id,
-              client_id: parsed.client_id || null,
-              client_name: parsed.client_name || "Cliente RS Piscinas",
-              caller_name: parsed.caller_name || "Colaborador",
-              duration: Number(r.monthlyprice || parsed.duration || 0),
-              status: parsed.status || "completed",
-              has_recording: !!parsed.recording_url,
-              recording_url: parsed.recording_url || "",
-              created_at: r.updated_at
-            });
-            continue;
-          }
-        } catch (parseErr) {}
-
+        const parsed = parseSettingsCallLogMetaJs(r.id, supabaseAdmin);
+        if (parsed) {
+          dbLogs.push({
+            id: r.id,
+            admin_id: typeof parsed.admin_id === 'string' ? parsed.admin_id : null,
+            call_id: parsed.call_id || r.id,
+            client_id: parsed.client_id || null,
+            client_name: parsed.client_name || 'Cliente',
+            caller_name: parsed.caller_name || 'Colaborador',
+            duration: Number(r.monthlyprice || parsed.duration || 0),
+            status: parsed.status || 'completed',
+            has_recording: !!parsed.recording_url,
+            recording_url: parsed.recording_url || '',
+            created_at: r.updated_at,
+          });
+          continue;
+        }
         const parts = r.id.split('_');
         const ts = parts[2] ? Number(parts[2]) : new Date(r.updated_at).getTime();
         dbLogs.push({
           id: r.id,
+          admin_id: null,
           call_id: `call_${ts}`,
-          client_name: "Cliente RS Piscinas",
-          caller_name: "Colaborador",
+          client_id: null,
+          client_name: 'Cliente',
+          caller_name: 'Colaborador',
           duration: Number(r.monthlyprice || 0),
-          status: "completed",
+          status: 'completed',
           has_recording: false,
-          recording_url: "",
-          created_at: r.updated_at || new Date(ts).toISOString()
+          recording_url: '',
+          created_at: r.updated_at || new Date(ts).toISOString(),
         });
       }
     }
 
-    return res.json({ success: true, logs: dbLogs, calls: dbLogs });
+    const merged = [...dedicatedLogs, ...dbLogs];
+    const clientIdsToCheck = merged.filter((item) => item.client_id).map((item) => String(item.client_id));
+    const clientAdminMap = await resolveClientAdminMapJs(supabaseAdmin, clientIdsToCheck);
+
+    const scoped = merged
+      .filter((item) => isCallOwnedByActorJs(item, actor.adminId, isLegacyOwner, clientAdminMap))
+      .map((item) => {
+        const currentName = typeof item.client_name === 'string' ? item.client_name.trim() : '';
+        if (!currentName || currentName.toLowerCase() === 'cliente') {
+          const cid = item.client_id ? String(item.client_id) : '';
+          const dbName = cid && clientAdminMap.get(cid)?.adminId === actor.adminId ? clientAdminMap.get(cid)?.name : '';
+          const urlName = extractClientNameFromRecordingUrlJs(item.recording_url);
+          return { ...item, client_name: dbName || urlName || 'Cliente' };
+        }
+        return item;
+      });
+    const unique = Array.from(new Map(scoped.map((item) => [item.id, item])).values());
+    unique.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+    return res.json({ success: true, logs: unique, calls: unique });
   } catch (e) {
     return res.status(500).json({ error: e.message, logs: [], calls: [] });
   }
@@ -1895,34 +2144,131 @@ app.get(['/api/calls/history', '/calls/history'], async (req, res) => {
 
 app.post(['/api/calls/log', '/calls/log'], async (req, res) => {
   try {
-    const { clientName, clientId, callerName, duration, callId, status, recording_url } = req.body;
     const supabaseAdmin = getSupabaseAdmin();
+    const actor = await authenticateCallsActor(req, res, supabaseAdmin, ['admin', 'manager', 'employee']);
+    if (!actor) return;
+
+    const { clientName, clientId, clientPhone, callerName, duration, callId, status, recording_url } = req.body || {};
+
+    let resolvedClientName = typeof clientName === 'string' && clientName.trim() ? clientName.trim() : '';
+    let verifiedClientId = null;
+
+    if (typeof clientId === 'string' && clientId.trim().length > 0) {
+      const cleanCid = clientId.trim();
+      const { data: anyClient } = await supabaseAdmin
+        .from('clients')
+        .select('id, name, admin_id')
+        .eq('id', cleanCid)
+        .maybeSingle();
+
+      if (anyClient) {
+        if (String(anyClient.admin_id || '').trim() !== actor.adminId) {
+          return res.status(403).json({ success: false, error: 'Cliente não pertence à sua conta.' });
+        }
+        verifiedClientId = anyClient.id;
+        if ((!resolvedClientName || resolvedClientName.toLowerCase() === 'cliente') && anyClient.name) {
+          resolvedClientName = String(anyClient.name).trim();
+        }
+      } else if (!resolvedClientName || resolvedClientName.toLowerCase() === 'cliente') {
+        const { data: avulso } = await supabaseAdmin
+          .from('oneoffjobs')
+          .select('client_name')
+          .eq('id', cleanCid)
+          .eq('admin_id', actor.adminId)
+          .maybeSingle();
+        if (avulso?.client_name) {
+          resolvedClientName = String(avulso.client_name).trim();
+        }
+      }
+    }
+
+    if ((!resolvedClientName || resolvedClientName.toLowerCase() === 'cliente') && typeof clientPhone === 'string' && clientPhone.trim()) {
+      const digits = clientPhone.replace(/\D/g, '');
+      const last8 = digits.slice(-8);
+      if (last8.length === 8) {
+        const { data: candidates } = await supabaseAdmin
+          .from('clients')
+          .select('id, name, phone')
+          .eq('admin_id', actor.adminId)
+          .limit(500);
+        const matched = (candidates || []).find((c) => {
+          const cDigits = String(c.phone || '').replace(/\D/g, '');
+          return cDigits.length >= 8 && cDigits.slice(-8) === last8;
+        });
+        if (matched) {
+          verifiedClientId = verifiedClientId || matched.id;
+          if (matched.name) resolvedClientName = String(matched.name).trim();
+        }
+      }
+    }
+
+    const cleanRecordingUrl = typeof recording_url === 'string' ? recording_url.trim() : '';
+    if (!resolvedClientName || resolvedClientName.toLowerCase() === 'cliente') {
+      const extracted = extractClientNameFromRecordingUrlJs(cleanRecordingUrl);
+      if (extracted) resolvedClientName = extracted;
+    }
 
     const metaObj = {
+      admin_id: actor.adminId,
       call_id: callId || `call_${Date.now()}`,
-      client_id: clientId || null,
-      client_name: clientName || 'Cliente',
-      caller_name: callerName || 'Colaborador',
+      client_id: verifiedClientId,
+      client_name: resolvedClientName || 'Cliente',
+      caller_name: typeof callerName === 'string' && callerName.trim() ? callerName.trim() : actor.name,
       duration: Number(duration || 0),
-      status: status || 'completed',
-      recording_url: recording_url || ''
+      status: typeof status === 'string' && status.trim() ? status.trim() : 'completed',
+      recording_url: cleanRecordingUrl,
     };
 
-    const b64 = Buffer.from(JSON.stringify(metaObj)).toString('base64');
-    const logId = `call_log_${Date.now()}__meta_${b64}`;
+    const shortLogId = `call_log_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const createdAt = new Date().toISOString();
+
+    let savedId = shortLogId;
+    let savedDedicated = false;
+    try {
+      const { error: insErr } = await supabaseAdmin.from('call_logs').insert({
+        id: shortLogId,
+        admin_id: actor.adminId,
+        call_id: metaObj.call_id,
+        client_id: metaObj.client_id,
+        client_name: metaObj.client_name,
+        caller_name: metaObj.caller_name,
+        duration: metaObj.duration,
+        status: metaObj.status,
+        has_recording: Boolean(metaObj.recording_url),
+        recording_url: metaObj.recording_url || null,
+        created_at: createdAt,
+      });
+      if (!insErr) savedDedicated = true;
+    } catch (e) {}
+
+    if (!savedDedicated) {
+      const compactRef = cleanRecordingUrl.includes('/chat-media/')
+        ? cleanRecordingUrl.split('/chat-media/')[1]
+        : cleanRecordingUrl;
+      const b64 = Buffer.from(JSON.stringify({
+        a: actor.adminId,
+        ci: metaObj.call_id,
+        cid: verifiedClientId,
+        cn: metaObj.client_name,
+        cl: metaObj.caller_name,
+        d: metaObj.duration,
+        st: metaObj.status,
+        u: compactRef,
+      })).toString('base64');
+      savedId = `call_log_${Date.now()}__meta_${b64}`;
+      await supabaseAdmin.from('settings').insert({
+        id: savedId,
+        monthlyprice: Number(duration || 0),
+        updated_at: createdAt,
+      });
+    }
 
     const newEntry = {
-      id: logId,
+      id: savedId,
       ...metaObj,
-      has_recording: !!recording_url,
-      created_at: new Date().toISOString()
+      has_recording: Boolean(metaObj.recording_url),
+      created_at: createdAt,
     };
-
-    await supabaseAdmin.from('settings').insert({
-      id: logId,
-      monthlyprice: Number(duration || 0),
-      updated_at: new Date().toISOString()
-    });
 
     return res.json({ success: true, log: newEntry });
   } catch (e) {
@@ -1933,7 +2279,51 @@ app.post(['/api/calls/log', '/calls/log'], async (req, res) => {
 app.delete(['/api/calls/log/:id', '/calls/log/:id'], async (req, res) => {
   try {
     const supabaseAdmin = getSupabaseAdmin();
+    const actor = await authenticateCallsActor(req, res, supabaseAdmin, ['admin', 'manager']);
+    if (!actor) return;
+    const isLegacyOwner = actor.email === CALL_LOGS_LEGACY_OWNER_EMAIL;
+
     const { id } = req.params;
+    if (!id || typeof id !== 'string') {
+      return res.status(400).json({ success: false, error: 'ID inválido.' });
+    }
+
+    let targetMeta = null;
+    try {
+      const { data: dbRow } = await supabaseAdmin
+        .from('call_logs')
+        .select('id, admin_id, client_id')
+        .eq('id', id)
+        .maybeSingle();
+      if (dbRow) {
+        targetMeta = { admin_id: dbRow.admin_id || null, client_id: dbRow.client_id || null };
+      }
+    } catch (e) {}
+
+    if (!targetMeta) {
+      const parsed = parseSettingsCallLogMetaJs(id);
+      if (parsed) {
+        targetMeta = {
+          admin_id: typeof parsed.admin_id === 'string' ? parsed.admin_id : null,
+          client_id: typeof parsed.client_id === 'string' ? parsed.client_id : null,
+        };
+      } else if (id.startsWith('call_log_')) {
+        targetMeta = { admin_id: null, client_id: null };
+      }
+    }
+
+    if (!targetMeta) {
+      return res.status(404).json({ success: false, error: 'Gravação não encontrada.' });
+    }
+
+    const clientAdminMap = targetMeta.client_id
+      ? await resolveClientAdminMapJs(supabaseAdmin, [String(targetMeta.client_id)])
+      : new Map();
+
+    if (!isCallOwnedByActorJs(targetMeta, actor.adminId, isLegacyOwner, clientAdminMap)) {
+      return res.status(403).json({ success: false, error: 'Você não tem permissão para excluir esta gravação.' });
+    }
+
     await supabaseAdmin.from('settings').delete().eq('id', id);
     try {
       await supabaseAdmin.from('call_logs').delete().eq('id', id);

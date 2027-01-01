@@ -35,6 +35,8 @@ const SubscriptionWall = lazy(() => import('./pages/SubscriptionWall'));
 const SuperAdminPage = lazy(() => import('./pages/SuperAdminPage'));
 const Agenda = lazy(() => import('./pages/Agenda'));
 const TourPage = lazy(() => import('./pages/TourPage'));
+const PublicQuotePage = lazy(() => import('./pages/PublicQuotePage'));
+const LiveOperationsPage = lazy(() => import('./pages/LiveOperationsPage'));
 
 const FullScreenLoader = () => (
   <div className="flex h-screen w-full flex-col items-center justify-center bg-[#2E0B5C] text-white">
@@ -164,10 +166,12 @@ export default function App() {
                 <Routes>
                   <Route path="/login" element={<Login />} />
                   <Route path="/register" element={<Navigate to="/login" replace />} />
+                  <Route path="/orcamento/:token" element={<PublicQuotePage />} />
                   
                   <Route path="/" element={<RootRoute />} />
                   <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
                     <Route path="/dashboard" element={<ProtectedRoute allowedRoles={['admin', 'manager']}><Dashboard /></ProtectedRoute>} />
+                    <Route path="operacao-ao-vivo" element={<ProtectedRoute allowedRoles={['admin', 'manager']}><LiveOperationsPage /></ProtectedRoute>} />
                     <Route path="clients" element={<ProtectedRoute allowedRoles={['admin', 'manager']}><Clients /></ProtectedRoute>} />
                     <Route path="clients/new" element={<ProtectedRoute allowedRoles={['admin', 'manager']}><ClientForm /></ProtectedRoute>} />
                     <Route path="clients/:id" element={<ProtectedRoute allowedRoles={['admin', 'manager']}><ClientForm /></ProtectedRoute>} />

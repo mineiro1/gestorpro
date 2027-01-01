@@ -19,6 +19,7 @@ import {
   searchCepByStreet,
 } from '../lib/nfseApi';
 import { toast } from '../lib/feedbackBus';
+import { parseMultiPoolVisit } from '../lib/multiPoolReport';
 
 const DAYS_OF_WEEK = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
 
@@ -1136,31 +1137,124 @@ export default function ClientForm() {
                         </button>
                       )}
                     </div>
-                    <p className="text-sm text-[#1E1B2E] whitespace-pre-wrap">{visit.notes}</p>
-                    {visit.photo_url && (!visit.photo_urls || visit.photo_urls.length === 0) && (
-                      <div className="mt-3">
-                        <img 
-                          src={visit.photo_url} 
-                          alt="Foto da visita" 
-                          onClick={() => setFullscreenImage(visit.photo_url)}
-                          className="max-w-full h-auto max-h-64 rounded-lg border border-[#E6E2F0] cursor-pointer hover:opacity-90 transition-opacity" 
-                        />
-                      </div>
-                    )}
+                    {(() => {
+                      const parsedMulti = parseMultiPoolVisit(visit.notes, visit.photo_urls, visit.photo_url);
+                      if (!parsedMulti.isMultiPool) {
+                        return (
+                          <>
+                            <p className="text-sm text-[#1E1B2E] whitespace-pre-wrap">{visit.notes}</p>
+                            {visit.photo_url && (!visit.photo_urls || visit.photo_urls.length === 0) && (
+                              <div className="mt-3">
+                                <img 
+                                  src={visit.photo_url} 
+                                  alt="Foto da visita" 
+                                  onClick={() => setFullscreenImage(visit.photo_url)}
+                                  className="max-w-full h-auto max-h-64 rounded-lg border border-[#E6E2F0] cursor-pointer hover:opacity-90 transition-opacity" 
+                                />
+                              </div>
+                            )}
 
-                    {visit.photo_urls && visit.photo_urls.length > 0 && (
-                      <div className="mt-3 flex gap-2 overflow-x-auto pb-2">
-                        {visit.photo_urls.map((photo: string, index: number) => (
-                           <img 
-                             key={index}
-                             src={photo} 
-                             alt={`Foto da visita ${index}`} 
-                             onClick={() => setFullscreenImage(photo)}
-                             className="w-32 h-32 object-cover rounded-lg shadow-xs border border-[#E6E2F0] cursor-pointer hover:opacity-90 transition-opacity shrink-0" 
-                           />
-                        ))}
-                      </div>
-                    )}
+                            {visit.photo_urls && visit.photo_urls.length > 0 && (
+                              <div className="mt-3 flex gap-2 overflow-x-auto pb-2">
+                                {visit.photo_urls.map((photo: string, index: number) => (
+                                   <img 
+                                     key={index}
+                                     src={photo} 
+                                     alt={`Foto da visita ${index}`} 
+                                     onClick={() => setFullscreenImage(photo)}
+                                     className="w-32 h-32 object-cover rounded-lg shadow-xs border border-[#E6E2F0] cursor-pointer hover:opacity-90 transition-opacity shrink-0" 
+                                   />
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        );
+                      }
+
+                      return (
+                        <div className="space-y-3 mt-1">
+                          {parsedMulti.prefixNote && (
+                            <p className="text-xs font-semibold text-[#5B21B6] bg-[#F5F0FF] px-3 py-1.5 rounded-lg border border-[#E6DCF8]">
+                              {parsedMulti.prefixNote}
+                            </p>
+                          )}
+                          {parsedMulti.pools.map((pool) => (
+                            <div
+                              key={pool.poolIndex}
+                              className="rounded-xl border border-[#DDD6EB] bg-white overflow-hidden"
+                            >
+                              <div className="px-3 py-2 bg-[#F5F0FF] border-b border-[#EFEBF7] flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <Droplets size={14} className="text-[#6B21A8]" />
+                                  <span className="text-xs font-extrabold text-[#2E0B5C]">{pool.poolName}</span>
+                                </div>
+                                {pool.photos.length > 0 && (
+                                  <span className="text-[11px] font-bold text-[#6B21A8]">
+                                    {pool.photos.length} {pool.photos.length === 1 ? 'foto' : 'fotos'}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="p-3 space-y-2 text-xs text-[#1E1B2E]">
+                                {pool.mainNotes && (
+                                  <p className="whitespace-pre-wrap text-[#1E1B2E]">{pool.mainNotes}</p>
+                                )}
+                                {pool.tarefas.length > 0 && (
+                                  <div>
+                                    <span className="font-bold text-[#5B21B6] uppercase text-[10px]">Tarefas:</span>{' '}
+                                    <span>{pool.tarefas.join(' • ')}</span>
+                                  </div>
+                                )}
+                                {pool.parametros.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {pool.parametros.map((p, i) => (
+                                      <span key={i} className="px-2 py-0.5 rounded bg-[#FAF9FC] border border-[#E6E2F0] font-semibold">
+                                        {p.label}: <strong className="text-[#6B21A8]">{p.value}</strong>
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                                {pool.produtos.length > 0 && (
+                                  <div>
+                                    <span className="font-bold text-[#5B21B6] uppercase text-[10px]">Produtos:</span>{' '}
+                                    <span>{pool.produtos.join(', ')}</span>
+                                  </div>
+                                )}
+                                {pool.photos.length > 0 && (
+                                  <div className="pt-1 flex gap-2 overflow-x-auto pb-1">
+                                    {pool.photos.map((photo: string, pIdx: number) => (
+                                      <div key={pIdx} className="relative shrink-0">
+                                        <img
+                                          src={photo}
+                                          alt={`${pool.poolName} - Foto ${pIdx + 1}`}
+                                          onClick={() => setFullscreenImage(photo)}
+                                          className="w-28 h-28 object-cover rounded-lg shadow-xs border border-[#E6E2F0] cursor-pointer hover:opacity-90 transition-opacity"
+                                        />
+                                        <span className="absolute bottom-1 left-1 bg-black/70 text-white text-[10px] font-bold px-1.5 py-0.5 rounded">
+                                          Foto {pIdx + 1}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                          {parsedMulti.unlinkedPhotos.length > 0 && (
+                            <div className="flex gap-2 overflow-x-auto pb-1">
+                              {parsedMulti.unlinkedPhotos.map((photo: string, idx: number) => (
+                                <img
+                                  key={idx}
+                                  src={photo}
+                                  alt={`Foto adicional ${idx + 1}`}
+                                  onClick={() => setFullscreenImage(photo)}
+                                  className="w-28 h-28 object-cover rounded-lg shadow-xs border border-[#E6E2F0] cursor-pointer hover:opacity-90 transition-opacity shrink-0"
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 ))}
               </div>
